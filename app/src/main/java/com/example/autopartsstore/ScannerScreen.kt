@@ -2,8 +2,7 @@ package com.example.autopartsstore
 
 import android.annotation.SuppressLint
 import android.view.ViewGroup
-import android.webkit.WebView
-import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
@@ -15,14 +14,12 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -46,6 +43,9 @@ fun CameraScannerDialog(
     onResultFound: (code: String, isVin: Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
+    // Перехват системной кнопки «Назад» на смартфоне
+    BackHandler(onBack = onDismiss)
+
     val lifecycleOwner = LocalLifecycleOwner.current
     var isDetected by remember { mutableStateOf(false) }
 
@@ -103,6 +103,20 @@ fun CameraScannerDialog(
             modifier = Modifier.fillMaxSize()
         )
 
+        // Заметная кнопка «Назад» с учётом верхнего отступа экрана (statusBarsPadding)
+        Button(
+            onClick = onDismiss,
+            colors = ButtonDefaults.buttonColors(containerColor = Color.Black.copy(alpha = 0.75f)),
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .statusBarsPadding()
+                .padding(12.dp)
+        ) {
+            Icon(Icons.Default.ArrowBack, contentDescription = "Назад", tint = Color.White)
+            Spacer(Modifier.width(6.dp))
+            Text("Назад", color = Color.White, fontWeight = FontWeight.Bold)
+        }
+
         Column(
             modifier = Modifier.align(Alignment.Center),
             horizontalAlignment = Alignment.CenterHorizontally
@@ -113,7 +127,7 @@ fun CameraScannerDialog(
                 fontWeight = FontWeight.Bold,
                 fontSize = 14.sp,
                 modifier = Modifier
-                    .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                    .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
                     .padding(horizontal = 12.dp, vertical = 6.dp)
             )
             Spacer(Modifier.height(16.dp))
@@ -123,16 +137,6 @@ fun CameraScannerDialog(
                     .height(110.dp)
                     .border(2.dp, Color(0xFF4CAF50), RoundedCornerShape(12.dp))
             )
-        }
-
-        IconButton(
-            onClick = onDismiss,
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(16.dp)
-                .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(50))
-        ) {
-            Icon(Icons.Default.Close, contentDescription = "Закрыть", tint = Color.White)
         }
     }
 }
@@ -176,74 +180,4 @@ private fun processFrame(
                 .addOnFailureListener { imageProxy.close() }
         }
         .addOnFailureListener { imageProxy.close() }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun VinCatalogDialog(
-    vin: String,
-    onArticleCopied: (String) -> Unit,
-    onDismiss: () -> Unit
-) {
-    val clipboard = LocalClipboardManager.current
-    var selectedCatalog by remember { mutableStateOf(0) }
-    val urls = listOf(
-        "https://exist.ru",
-        "https://parts66.ru"
-    )
-
-    LaunchedEffect(Unit) {
-        var lastClip = clipboard.getText()?.text ?: ""
-        while (true) {
-            kotlinx.coroutines.delay(800)
-            val currentClip = clipboard.getText()?.text?.trim() ?: ""
-            if (currentClip.isNotEmpty() && currentClip != lastClip && currentClip != vin && currentClip.length in 3..25) {
-                lastClip = currentClip
-                onArticleCopied(currentClip)
-            }
-        }
-    }
-
-    Surface(modifier = Modifier.fillMaxSize()) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            TopAppBar(
-                title = { Text("VIN: $vin", fontSize = 15.sp, fontWeight = FontWeight.Bold) },
-                navigationIcon = {
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Default.Close, contentDescription = "Закрыть")
-                    }
-                },
-                actions = {
-                    TextButton(onClick = { selectedCatalog = if (selectedCatalog == 0) 1 else 0 }) {
-                        Text(if (selectedCatalog == 0) "Exist -> Parts66" else "Parts66 -> Exist")
-                    }
-                }
-            )
-            Text(
-                "Скопируйте любой артикул или номер Mann в каталоге — он сразу проверится по вашим полкам",
-                fontSize = 11.sp,
-                color = Color(0xFF1565C0),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color(0xFFE3F2FD))
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
-            )
-            AndroidView(
-                factory = { ctx ->
-                    WebView(ctx).apply {
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        webViewClient = WebViewClient()
-                        loadUrl(urls[selectedCatalog])
-                    }
-                },
-                update = { webView ->
-                    if (webView.url != urls[selectedCatalog]) {
-                        webView.loadUrl(urls[selectedCatalog])
-                    }
-                },
-                modifier = Modifier.fillMaxSize()
-            )
-        }
-    }
 }
