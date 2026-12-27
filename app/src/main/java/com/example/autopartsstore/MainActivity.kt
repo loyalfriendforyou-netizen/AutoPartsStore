@@ -1,5 +1,6 @@
 package com.example.autopartsstore
 
+import android.Manifest
 import android.content.Context
 import android.net.Uri
 import android.os.Bundle
@@ -20,7 +21,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -95,14 +98,27 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun MainScreen(dao: PartDao) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
+
     var searchQuery by remember { mutableStateOf("") }
     var onlyInStock by remember { mutableStateOf(false) }
     var editingShelfPart by remember { mutableStateOf<PartEntity?>(null) }
     var shelfInput by remember { mutableStateOf("") }
 
+    var showScanner by remember { mutableStateOf(false) }
+    var activeVin by remember { mutableStateOf<String?>(null) }
+
+    val detectedVin = remember(searchQuery) { extractVin(searchQuery) }
     val cleanQ = remember(searchQuery) { normalizeCode(searchQuery) }
     val parts by dao.searchParts(cleanQ, searchQuery.trim(), onlyInStock).collectAsState(initial = emptyList())
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) showScanner = true
+        else Toast.makeText(context, "Нужен доступ к камере для сканера", Toast.LENGTH_SHORT).show()
+    }
 
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         uri?.let {
@@ -173,7 +189,7 @@ fun MainScreen(dao: PartDao) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("АвтоСклад MVP", fontWeight = FontWeight.Bold) },
+                title = { Text("АвтоСклад 2.0", fontWeight = FontWeight.Bold) },
                 actions = {
                     IconButton(onClick = { importLauncher.launch("*/*") }) {
                         Icon(Icons.Default.FileUpload, contentDescription = "Загрузить базу")
@@ -190,17 +206,37 @@ fun MainScreen(dao: PartDao) {
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
                 modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("Артикул, Mann, OEM или авто...") },
+                placeholder = { Text("VIN, артикул, Mann, OEM или штрихкод...") },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                 trailingIcon = {
-                    if (searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { searchQuery = "" }) {
-                            Icon(Icons.Default.Clear, contentDescription = "Очистить")
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(Icons.Default.Clear, contentDescription = "Очистить")
+                            }
+                        }
+                        IconButton(onClick = { cameraPermissionLauncher.launch(Manifest.permission.CAMERA) }) {
+                            Icon(Icons.Default.PhotoCamera, contentDescription = "Сканер СТС и штрихкодов", tint = Color(0xFF1976D2))
                         }
                     }
                 },
                 singleLine = true
             )
+
+            if (detectedVin != null) {
+                Button(
+                    onClick = {
+                        clipboard.setText(AnnotatedString(detectedVin))
+                        activeVin = detectedVin
+                    },
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1976D2))
+                ) {
+                    Icon(Icons.Default.DirectionsCar, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Каталог ТО по VIN: $detectedVin", fontWeight = FontWeight.Bold)
+                }
+            }
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -303,6 +339,32 @@ fun MainScreen(dao: PartDao) {
                 dismissButton = {
                     TextButton(onClick = { editingShelfPart = null }) { Text("Отмена") }
                 }
+            )
+        }
+
+        if (showScanner) {
+            CameraScannerDialog(
+                onResultFound = { code, isVin ->
+                    showScanner = false
+                    searchQuery = code
+                    if (isVin) {
+                        clipboard.setText(AnnotatedString(code))
+                        activeVin = code
+                    }
+                },
+                onDismiss = { showScanner = false }
+            )
+        }
+
+        activeVin?.let { vin ->
+            VinCatalogDialog(
+                vin = vin,
+                onArticleCopied = { copiedArticle ->
+                    activeVin = null
+                    searchQuery = copiedArticle
+                    Toast.makeText(context, "Проверяю наличие: $copiedArticle", Toast.LENGTH_SHORT).show()
+                },
+                onDismiss = { activeVin = null }
             )
         }
     }
