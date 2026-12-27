@@ -413,3 +413,4 @@ fun MainScreen(dao: PartDao, vinDao: VinDao) {
                 onDismiss = { activeVin = null }
             )
         }
+}
