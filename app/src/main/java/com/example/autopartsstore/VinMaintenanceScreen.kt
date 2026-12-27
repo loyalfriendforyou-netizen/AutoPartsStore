@@ -1,18 +1,17 @@
 package com.example.autopartsstore
 
-import android.content.Intent
+import android.annotation.SuppressLint
 import android.graphics.Bitmap
-import android.net.Uri
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -24,16 +23,16 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.room.*
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 
 @Entity(tableName = "vin_records")
 data class VinRecord(
@@ -73,8 +72,8 @@ fun VinMaintenanceDialog(
     onEditShelf: (PartEntity) -> Unit,
     onDismiss: () -> Unit
 ) {
+    BackHandler(onBack = onDismiss)
     val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
 
     val savedRecord by vinDao.observeVin(vin).collectAsState(initial = null)
@@ -84,11 +83,21 @@ fun VinMaintenanceDialog(
     var expandedIndex by remember { mutableStateOf<Int?>(null) }
     var editingItemIndex by remember { mutableStateOf<Int?>(null) }
     var manualArticleInput by remember { mutableStateOf("") }
-    var showAdeoBrowser by remember { mutableStateOf(false) }
 
+    var isAutoParsing by remember { mutableStateOf(false) }
+    var parseStatusText by remember { mutableStateOf("") }
+    var showLoginBrowser by remember { mutableStateOf(false) }
+
+    // Автозапуск фонового парсера, если машина новая (артикулы ещё пустые)
     LaunchedEffect(vin) {
-        if (vinDao.getVin(vin) == null) {
+        val existing = vinDao.getVin(vin)
+        if (existing == null) {
             vinDao.saveVin(VinRecord(vin = vin))
+            isAutoParsing = true
+            parseStatusText = "Ищу авто и запчасти ТО на adeopro.ru..."
+        } else if (existing.oilFilter.isEmpty() && existing.airFilter.isEmpty() && existing.frontPads.isEmpty()) {
+            isAutoParsing = true
+            parseStatusText = "Подбираю запчасти ТО по VIN..."
         }
     }
 
@@ -117,306 +126,35 @@ fun VinMaintenanceDialog(
         scope.launch { vinDao.saveVin(updated) }
     }
 
-    if (showAdeoBrowser) {
-        AdeoCatalogView(
-            vin = vin,
-            onAssignToItem = { idx, code ->
-                updateItemCode(idx, code)
-                expandedIndex = idx
-                Toast.makeText(context, "Сохранено в пункт ${idx + 1}: $code", Toast.LENGTH_SHORT).show()
-            },
-            onClose = { showAdeoBrowser = false }
-        )
+    if (showLoginBrowser) {
+        AdeoLoginDialog(onClose = {
+            showLoginBrowser = false
+            isAutoParsing = true
+            parseStatusText = "Повторный поиск на adeopro.ru..."
+        })
         return
     }
+    if (isAutoParsing) {
+        Box(modifier = Modifier.size(1.dp)) {
+            AndroidView(factory = { ctx ->
+                WebView(ctx).apply {
+                    val cm = CookieManager.getInstance()
+                    cm.setAcceptCookie(true)
+                    cm.setAcceptThirdPartyCookies(this, true)
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    settings.databaseEnabled = true
+                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
 
-    Surface(modifier = Modifier.fillMaxSize()) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            TopAppBar(
-                title = { Text("ТО по VIN: $vin", fontSize = 15.sp, fontWeight = FontWeight.Bold) },
-                navigationIcon = {
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Default.ArrowBack, contentDescription = "Назад")
-                    }
-                }
-            )
+                    var step = 0
+                    webViewClient = object : WebViewClient() {
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            super.onPageFinished(view, url)
+                            cm.flush()
+                            val currentUrl = url ?: ""
 
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        value = carNoteInput,
-                        onValueChange = {
-                            carNoteInput = it
-                            scope.launch { vinDao.saveVin(record.copy(carNote = it)) }
-                        },
-                        placeholder = { Text("Авто / Госномер / Клиент...", fontSize = 13.sp) },
-                        modifier = Modifier.weight(1f),
-                        singleLine = true
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Button(
-                        onClick = {
-                            clipboard.setText(AnnotatedString(vin))
-                            showAdeoBrowser = true
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1976D2)),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp)
-                    ) {
-                        Icon(Icons.Default.Language, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("adeopro.ru", fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-                itemsList.forEach { (idx, title, savedCode) ->
-                    val cleanCode = remember(savedCode) { normalizeCode(savedCode) }
-                    val analogs by remember(cleanCode) {
-                        if (cleanCode.length >= 3) partDao.findAnalogsSorted(cleanCode)
-                        else kotlinx.coroutines.flow.flowOf(emptyList())
-                    }.collectAsState(initial = emptyList())
-
-                    val inStockCount = analogs.count { it.qty > 0 }
-                    val isExpanded = expandedIndex == idx
-
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(
-                            containerColor = when {
-                                inStockCount > 0 -> Color(0xFFE8F5E9)
-                                savedCode.isNotEmpty() -> Color(0xFFFFF8E1)
-                                else -> Color(0xFFF5F5F5)
-                            }
-                        )
-                    ) {
-                        Column(modifier = Modifier.padding(10.dp)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        if (savedCode.isEmpty()) {
-                                            editingItemIndex = idx
-                                            manualArticleInput = ""
-                                        } else {
-                                            expandedIndex = if (isExpanded) null else idx
-                                        }
-                                    }
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(title, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                    Text(
-                                        text = if (savedCode.isNotEmpty()) "Артикул: $savedCode" else "Нажмите, чтобы задать артикул",
-                                        fontSize = 12.sp,
-                                        color = if (savedCode.isNotEmpty()) Color(0xFF1565C0) else Color.Gray
-                                    )
-                                }
-
-                                if (savedCode.isNotEmpty()) {
-                                    Text(
-                                        text = if (inStockCount > 0) "Есть: $inStockCount" else "0 шт.",
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 12.sp,
-                                        color = if (inStockCount > 0) Color(0xFF2E7D32) else Color(0xFFC62828),
-                                        modifier = Modifier.padding(end = 6.dp)
-                                    )
-                                }
-
-                                IconButton(
-                                    onClick = {
-                                        editingItemIndex = idx
-                                        manualArticleInput = savedCode
-                                    },
-                                    modifier = Modifier.size(28.dp)
-                                ) {
-                                    Icon(Icons.Default.Edit, contentDescription = "Изменить", modifier = Modifier.size(16.dp))
-                                }
-
-                                Icon(
-                                    imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                    contentDescription = null
-                                )
-                            }
-
-                            AnimatedVisibility(visible = isExpanded) {
-                                Column(
-                                    modifier = Modifier.padding(top = 6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Divider()
-                                    if (analogs.isEmpty()) {
-                                        Text("В вашей базе совпадений не найдено", fontSize = 12.sp, color = Color.Gray)
-                                    } else {
-                                        analogs.forEach { part ->
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .background(
-                                                        if (part.qty > 0) Color.White else Color(0xFFEEEEEE),
-                                                        RoundedCornerShape(6.dp)
-                                                    )
-                                                    .padding(horizontal = 8.dp, vertical = 5.dp)
-                                            ) {
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(part.article, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                                    if (part.shelf.isNotEmpty()) {
-                                                        Text("Полка: ${part.shelf}", fontSize = 11.sp, color = Color(0xFF1976D2), fontWeight = FontWeight.Bold)
-                                                    }
-                                                }
-                                                Text(
-                                                    text = "${part.qty} шт.",
-                                                    fontWeight = FontWeight.Bold,
-                                                    fontSize = 13.sp,
-                                                    color = if (part.qty > 0) Color(0xFF2E7D32) else Color.Gray,
-                                                    modifier = Modifier.padding(horizontal = 8.dp)
-                                                )
-                                                if (part.qty > 0) {
-                                                    OutlinedButton(
-                                                        onClick = { scope.launch { partDao.updateQty(part.id, part.qty - 1) } },
-                                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                                                        modifier = Modifier.height(26.dp)
-                                                    ) {
-                                                        Text("-1", fontSize = 11.sp)
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                Spacer(Modifier.height(24.dp))
-            }
-        }
-        editingItemIndex?.let { idx ->
-            AlertDialog(
-                onDismissRequest = { editingItemIndex = null },
-                title = { Text(itemsList[idx].second, fontSize = 16.sp) },
-                text = {
-                    OutlinedTextField(
-                        value = manualArticleInput,
-                        onValueChange = { manualArticleInput = it },
-                        placeholder = { Text("OEM или артикул Mann...") },
-                        singleLine = true
-                    )
-                },
-                confirmButton = {
-                    Button(onClick = {
-                        updateItemCode(idx, manualArticleInput)
-                        expandedIndex = idx
-                        editingItemIndex = null
-                    }) { Text("Сохранить") }
-                },
-                dismissButton = {
-                    TextButton(onClick = { editingItemIndex = null }) { Text("Отмена") }
-                }
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun AdeoCatalogView(
-    vin: String,
-    onAssignToItem: (Int, String) -> Unit,
-    onClose: () -> Unit
-) {
-    androidx.activity.compose.BackHandler(onBack = onClose)
-    val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
-    var isLoading by remember { mutableStateOf(true) }
-    var webViewRef by remember { mutableStateOf<WebView?>(null) }
-    var debugDump by remember { mutableStateOf<String?>(null) }
-
-    Surface(modifier = Modifier.fillMaxSize()) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            TopAppBar(
-                title = { Text("Тест adeopro.ru", fontSize = 15.sp, fontWeight = FontWeight.Bold) },
-                navigationIcon = {
-                    IconButton(onClick = onClose) {
-                        Icon(Icons.Default.ArrowBack, contentDescription = "Назад")
-                    }
-                },
-                actions = {
-                    Button(
-                        onClick = {
-                            webViewRef?.evaluateJavascript(
-                                """
-                                (function() {
-                                    var info = 'URL: ' + window.location.href + '\n\n';
-                                    var rows = document.querySelectorAll('tr, .product-item, .goods-item, .catalog-item, li, a');
-                                    var lines = [];
-                                    for (var i = 0; i < rows.length; i++) {
-                                        var t = (rows[i].innerText || '').replace(/\s+/g, ' ').trim();
-                                        if (t.length > 5 && t.length < 140 && /[A-Z0-9]{4,}/.test(t)) {
-                                            var cls = rows[i].className || rows[i].tagName;
-                                            lines.push('[' + cls + '] ' + t);
-                                        }
-                                        if (lines.length >= 45) break;
-                                    }
-                                    return info + lines.join('\n');
-                                })();
-                                """.trimIndent()
-                            ) { result ->
-                                val unescaped = result
-                                    ?.removePrefix("\"")
-                                    ?.removeSuffix("\"")
-                                    ?.replace("\\n", "\n")
-                                    ?.replace("\\\"", "\"")
-                                    ?: "Пусто"
-                                clipboard.setText(AnnotatedString(unescaped))
-                                debugDump = unescaped
-                                Toast.makeText(context, "Структура страницы скопирована!", Toast.LENGTH_SHORT).show()
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32)),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        modifier = Modifier.padding(end = 6.dp)
-                    ) {
-                        Text("Снять структуру ТО", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-            )
-            if (isLoading) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            }
-            Text(
-                "1) Войдите в аккаунт adeopro.ru  2) Пробейте любой VIN и откройте список ТО  3) Нажмите «Снять структуру ТО»",
-                fontSize = 11.sp,
-                color = Color(0xFF1565C0),
-                modifier = Modifier.fillMaxWidth().background(Color(0xFFE3F2FD)).padding(horizontal = 10.dp, vertical = 6.dp)
-            )
-            AndroidView(
-                factory = { ctx ->
-                    WebView(ctx).apply {
-                        webViewRef = this
-                        val cookieManager = CookieManager.getInstance()
-                        cookieManager.setAcceptCookie(true)
-                        cookieManager.setAcceptThirdPartyCookies(this, true)
-
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        settings.databaseEnabled = true
-                        settings.javaScriptCanOpenWindowsAutomatically = true
-                        settings.setSupportMultipleWindows(false)
-                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-
-                        webChromeClient = WebChromeClient()
-                        webViewClient = object : WebViewClient() {
-                            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                                isLoading = true
-                            }
-                            override fun onPageFinished(view: WebView?, url: String?) {
-                                isLoading = false
-                                cookieManager.flush()
+                            if (step == 0 && currentUrl.contains("adeopro.ru")) {
+                                step = 1
                                 view?.evaluateJavascript(
                                     """
                                     (function() {
@@ -424,38 +162,123 @@ fun AdeoCatalogView(
                                         for (var i = 0; i < inputs.length; i++) {
                                             var ph = (inputs[i].placeholder || '').toUpperCase();
                                             if (ph.indexOf('VIN') !== -1 || ph.indexOf('АРТИКУЛ') !== -1 || ph.indexOf('НОМЕР') !== -1) {
-                                                if (!inputs[i].value) {
-                                                    inputs[i].value = '$vin';
-                                                    inputs[i].dispatchEvent(new Event('input', { bubbles: true }));
-                                                }
+                                                inputs[i].value = '$vin';
+                                                inputs[i].dispatchEvent(new Event('input', { bubbles: true }));
+                                                var form = inputs[i].closest('form');
+                                                if (form) { form.submit(); return 'SUBMITTED'; }
+                                                var btn = document.querySelector('button[type="submit"], .search-btn, .btn-search');
+                                                if (btn) { btn.click(); return 'CLICKED'; }
                                             }
                                         }
+                                        return 'NO_INPUT';
                                     })();
-                                    """.trimIndent(),
-                                    null
-                                )
+                                    """.trimIndent()
+                                ) { res ->
+                                    if (res?.contains("NO_INPUT") == true) {
+                                        parseStatusText = "Требуется вход в adeopro.ru"
+                                        isAutoParsing = false
+                                    }
+                                }
+                            } else if (step >= 1) {
+                                view?.postDelayed({
+                                    view.evaluateJavascript(
+                                        """
+                                        (function() {
+                                            var bodyText = document.body.innerText || '';
+                                            var carMatch = bodyText.match(/Автомобиль\s+([^\n\r]+)/i);
+                                            var carName = carMatch ? carMatch[1].trim() : '';
+
+                                            var result = { car: carName, oil: '', air: '', cabin: '', fuel: '', spark: '', front: '', rear: '', links: {} };
+                                            var allLinks = document.querySelectorAll('a');
+                                            for (var i = 0; i < allLinks.length; i++) {
+                                                var txt = (allLinks[i].innerText || '').trim().toLowerCase();
+                                                var href = allLinks[i].href || '';
+                                                if (txt.indexOf('фильтр масляный') !== -1) result.links.oil = href;
+                                                if (txt.indexOf('фильтр воздушный') !== -1) result.links.air = href;
+                                                if (txt.indexOf('фильтр салонный') !== -1) result.links.cabin = href;
+                                                if (txt.indexOf('фильтр топливный') !== -1) result.links.fuel = href;
+                                                if (txt.indexOf('свечи зажигания') !== -1) result.links.spark = href;
+                                                if (txt.indexOf('колодки тормозные') !== -1) result.links.pads = href;
+                                            }
+                                            var rows = document.querySelectorAll('tr, .unit-item, .detail-item, td');
+                                            for (var j = 0; j < rows.length; j++) {
+                                                var rowTxt = (rows[j].innerText || '').replace(/\s+/g, ' ').trim();
+                                                var oemMatch = rowTxt.match(/\b([A-Z0-9]{5,14})\b/);
+                                                if (oemMatch) {
+                                                    var code = oemMatch[1];
+                                                    if (!/[0-9]/.test(code) || code === '$vin') continue;
+                                                    var low = rowTxt.toLowerCase();
+                                                    if (!result.oil && low.indexOf('маслян') !== -1 && low.indexOf('фильтр') !== -1) result.oil = code;
+                                                    if (!result.air && low.indexOf('воздушн') !== -1 && low.indexOf('фильтр') !== -1) result.air = code;
+                                                    if (!result.cabin && low.indexOf('салон') !== -1 && low.indexOf('фильтр') !== -1) result.cabin = code;
+                                                    if (!result.fuel && low.indexOf('топливн') !== -1 && low.indexOf('фильтр') !== -1) result.fuel = code;
+                                                    if (!result.spark && low.indexOf('свеч') !== -1) result.spark = code;
+                                                    if (!result.front && low.indexOf('колодк') !== -1 && low.indexOf('перед') !== -1) result.front = code;
+                                                    if (!result.rear && low.indexOf('колодк') !== -1 && low.indexOf('зад') !== -1) result.rear = code;
+                                                    if (!result.front && low.indexOf('колодк') !== -1) result.front = code;
+                                                }
+                                            }
+                                            return JSON.stringify(result);
+                                        })();
+                                        """.trimIndent()
+                                    ) { jsonRaw ->
+                                        try {
+                                            val cleanJson = jsonRaw
+                                                ?.removePrefix("\"")
+                                                ?.removeSuffix("\"")
+                                                ?.replace("\\\"", "\"")
+                                                ?.replace("\\\\", "\\")
+                                                ?: "{}"
+                                            val obj = JSONObject(cleanJson)
+                                            val car = obj.optString("car", "")
+                                            val links = obj.optJSONObject("links")
+
+                                            scope.launch {
+                                                val cur = vinDao.getVin(vin) ?: VinRecord(vin = vin)
+                                                val updated = cur.copy(
+                                                    carNote = if (car.isNotEmpty() && cur.carNote.isEmpty()) car else cur.carNote,
+                                                    oilFilter = obj.optString("oil").ifEmpty { cur.oilFilter },
+                                                    airFilter = obj.optString("air").ifEmpty { cur.airFilter },
+                                                    cabinFilter = obj.optString("cabin").ifEmpty { cur.cabinFilter },
+                                                    fuelFilter = obj.optString("fuel").ifEmpty { cur.fuelFilter },
+                                                    sparkPlugs = obj.optString("spark").ifEmpty { cur.sparkPlugs },
+                                                    frontPads = obj.optString("front").ifEmpty { cur.frontPads },
+                                                    rearPads = obj.optString("rear").ifEmpty { cur.rearPads },
+                                                    updatedAt = System.currentTimeMillis()
+                                                )
+                                                vinDao.saveVin(updated)
+                                            }
+
+                                            val linkKeys = listOf("oil", "air", "cabin", "fuel", "spark", "pads")
+                                            if (links != null && step <= linkKeys.size) {
+                                                val nextUrl = links.optString(linkKeys[step - 1], "")
+                                                step++
+                                                if (nextUrl.startsWith("http")) {
+                                                    parseStatusText = "Читаю раздел ТО (${step - 1}/6)..."
+                                                    view.loadUrl(nextUrl)
+                                                    return@evaluateJavascript
+                                                }
+                                            }
+
+                                            if (step <= 7 && obj.optString("oil").isEmpty() && obj.optString("air").isEmpty()) {
+                                                step = 8
+                                                parseStatusText = "Проверяю резервный каталог..."
+                                                view.loadUrl("https://parts66.ru")
+                                            } else {
+                                                isAutoParsing = false
+                                                parseStatusText = ""
+                                            }
+                                        } catch (_: Exception) {
+                                            isAutoParsing = false
+                                            parseStatusText = ""
+                                        }
+                                    }
+                                }, 1800)
                             }
                         }
-                        loadUrl("https://adeopro.ru")
                     }
-                },
-                modifier = Modifier.fillMaxSize()
-            )
-        }
-
-        debugDump?.let { dump ->
-            AlertDialog(
-                onDismissRequest = { debugDump = null },
-                title = { Text("Скопировано в буфер обмена", fontSize = 15.sp) },
-                text = {
-                    Column(modifier = Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState())) {
-                        Text(dump, fontSize = 11.sp)
-                    }
-                },
-                confirmButton = {
-                    Button(onClick = { debugDump = null }) { Text("Закрыть") }
+                    loadUrl("https://adeopro.ru")
                 }
-            )
+            })
         }
     }
-}
