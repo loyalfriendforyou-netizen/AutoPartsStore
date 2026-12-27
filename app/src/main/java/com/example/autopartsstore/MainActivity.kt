@@ -386,6 +386,7 @@ fun MainScreen(dao: PartDao, vinDao: VinDao) {
             )
         }
 
+    }   
         if (showScanner) {
             CameraScannerDialog(
                 onResultFound = { code, isVin ->
@@ -412,5 +413,3 @@ fun MainScreen(dao: PartDao, vinDao: VinDao) {
                 onDismiss = { activeVin = null }
             )
         }
-    }
-}
