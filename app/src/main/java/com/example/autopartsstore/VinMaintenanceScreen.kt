@@ -322,7 +322,6 @@ fun VinMaintenanceDialog(
     }
 }
 
-}
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AdeoCatalogView(
