@@ -50,8 +50,11 @@ data class PartEntity(
 
 @Dao
 interface PartDao {
-    @Query("SELECT * FROM parts WHERE (:onlyInStock = 0 OR qty > 0) AND (:query = '' OR cleanSearchIndex LIKE '%' || :query || '%' OR cars LIKE '%' || :rawQuery || '%') LIMIT 150")
+    @Query("SELECT * FROM parts WHERE (:onlyInStock = 0 OR qty > 0) AND (:query = '' OR cleanSearchIndex LIKE '%' || :query || '%' OR cars LIKE '%' || :rawQuery || '%') ORDER BY CASE WHEN qty > 0 THEN 0 ELSE 1 END, qty DESC LIMIT 150")
     fun searchParts(query: String, rawQuery: String, onlyInStock: Boolean): Flow<List<PartEntity>>
+
+    @Query("SELECT * FROM parts WHERE cleanSearchIndex LIKE '%' || :cleanCode || '%' ORDER BY CASE WHEN qty > 0 THEN 0 ELSE 1 END, qty DESC")
+    fun findAnalogsSorted(cleanCode: String): Flow<List<PartEntity>>
 
     @Query("SELECT * FROM parts")
     suspend fun getAllParts(): List<PartEntity>
@@ -69,13 +72,16 @@ interface PartDao {
     suspend fun updateShelf(id: Int, newShelf: String)
 }
 
-@Database(entities = [PartEntity::class], version = 1, exportSchema = false)
+@Database(entities = [PartEntity::class, VinRecord::class], version = 2, exportSchema = false)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun partDao(): PartDao
+    abstract fun vinDao(): VinDao
+
     companion object {
         @Volatile private var INSTANCE: AppDatabase? = null
         fun get(context: Context): AppDatabase = INSTANCE ?: synchronized(this) {
             Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, "autoparts_db")
+                .fallbackToDestructiveMigration()
                 .build().also { INSTANCE = it }
         }
     }
@@ -86,17 +92,17 @@ fun normalizeCode(text: String): String = text.uppercase().replace(Regex("[^A-Z�
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val dao = AppDatabase.get(this).partDao()
+        val db = AppDatabase.get(this)
         setContent {
             MaterialTheme {
-                MainScreen(dao)
+                MainScreen(db.partDao(), db.vinDao())
             }
         }
     }
 }
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MainScreen(dao: PartDao) {
+fun MainScreen(dao: PartDao, vinDao: VinDao) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
@@ -108,10 +114,12 @@ fun MainScreen(dao: PartDao) {
 
     var showScanner by remember { mutableStateOf(false) }
     var activeVin by remember { mutableStateOf<String?>(null) }
+    var showVinHistory by remember { mutableStateOf(false) }
 
     val detectedVin = remember(searchQuery) { extractVin(searchQuery) }
     val cleanQ = remember(searchQuery) { normalizeCode(searchQuery) }
     val parts by dao.searchParts(cleanQ, searchQuery.trim(), onlyInStock).collectAsState(initial = emptyList())
+    val savedVins by vinDao.getAllVins().collectAsState(initial = emptyList())
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -189,8 +197,11 @@ fun MainScreen(dao: PartDao) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("АвтоСклад 2.0", fontWeight = FontWeight.Bold) },
+                title = { Text("АвтоСклад 3.0", fontWeight = FontWeight.Bold) },
                 actions = {
+                    IconButton(onClick = { showVinHistory = true }) {
+                        Icon(Icons.Default.History, contentDescription = "История VIN")
+                    }
                     IconButton(onClick = { importLauncher.launch("*/*") }) {
                         Icon(Icons.Default.FileUpload, contentDescription = "Загрузить базу")
                     }
@@ -234,7 +245,7 @@ fun MainScreen(dao: PartDao) {
                 ) {
                     Icon(Icons.Default.DirectionsCar, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
-                    Text("Каталог ТО по VIN: $detectedVin", fontWeight = FontWeight.Bold)
+                    Text("Открыть карту ТО (7 пунктов): $detectedVin", fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 }
             }
 
@@ -342,6 +353,39 @@ fun MainScreen(dao: PartDao) {
             )
         }
 
+        if (showVinHistory) {
+            AlertDialog(
+                onDismissRequest = { showVinHistory = false },
+                title = { Text("Сохранённые машины (VIN)") },
+                text = {
+                    if (savedVins.isEmpty()) {
+                        Text("История пока пуста. Отсканируйте СТС или введите VIN в поиск.")
+                    } else {
+                        LazyColumn(modifier = Modifier.heightIn(max = 350.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(savedVins) { item ->
+                                Card(
+                                    modifier = Modifier.fillMaxWidth().clickable {
+                                        showVinHistory = false
+                                        activeVin = item.vin
+                                    }
+                                ) {
+                                    Column(modifier = Modifier.padding(10.dp)) {
+                                        Text(item.vin, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                        if (item.carNote.isNotEmpty()) {
+                                            Text(item.carNote, fontSize = 12.sp, color = Color(0xFF1976D2))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showVinHistory = false }) { Text("Закрыть") }
+                }
+            )
+        }
+
         if (showScanner) {
             CameraScannerDialog(
                 onResultFound = { code, isVin ->
@@ -357,12 +401,13 @@ fun MainScreen(dao: PartDao) {
         }
 
         activeVin?.let { vin ->
-            VinCatalogDialog(
+            VinMaintenanceDialog(
                 vin = vin,
-                onArticleCopied = { copiedArticle ->
-                    activeVin = null
-                    searchQuery = copiedArticle
-                    Toast.makeText(context, "Проверяю наличие: $copiedArticle", Toast.LENGTH_SHORT).show()
+                partDao = dao,
+                vinDao = vinDao,
+                onEditShelf = { part ->
+                    editingShelfPart = part
+                    shelfInput = part.shelf
                 },
                 onDismiss = { activeVin = null }
             )
