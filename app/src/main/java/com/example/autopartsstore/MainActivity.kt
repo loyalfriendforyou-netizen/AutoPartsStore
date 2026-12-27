@@ -56,6 +56,9 @@ interface PartDao {
     @Query("SELECT * FROM parts WHERE cleanSearchIndex LIKE '%' || :cleanCode || '%' ORDER BY CASE WHEN qty > 0 THEN 0 ELSE 1 END, qty DESC")
     fun findAnalogsSorted(cleanCode: String): Flow<List<PartEntity>>
 
+    @Query("SELECT * FROM parts WHERE LOWER(category) LIKE '%' || :catKey || '%' AND UPPER(cars) LIKE '%' || :carKey || '%' ORDER BY CASE WHEN qty > 0 THEN 0 ELSE 1 END, qty DESC LIMIT 30")
+    fun findByCarAndCategory(catKey: String, carKey: String): Flow<List<PartEntity>>
+
     @Query("SELECT * FROM parts")
     suspend fun getAllParts(): List<PartEntity>
 
