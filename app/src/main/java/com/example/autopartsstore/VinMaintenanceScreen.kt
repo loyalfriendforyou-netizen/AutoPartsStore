@@ -322,6 +322,7 @@ fun VinMaintenanceDialog(
     }
 }
 
+}
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AdeoCatalogView(
@@ -329,26 +330,59 @@ fun AdeoCatalogView(
     onAssignToItem: (Int, String) -> Unit,
     onClose: () -> Unit
 ) {
+    androidx.activity.compose.BackHandler(onBack = onClose)
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
-    val shortButtons = listOf("1.Масл", "2.Возд", "3.Салон", "4.Топл", "5.Свечи", "6.Пер.кол", "7.Зад.кол")
     var isLoading by remember { mutableStateOf(true) }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var debugDump by remember { mutableStateOf<String?>(null) }
 
     Surface(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
             TopAppBar(
-                title = { Text("adeopro.ru | $vin", fontSize = 14.sp, fontWeight = FontWeight.Bold) },
+                title = { Text("Тест adeopro.ru", fontSize = 15.sp, fontWeight = FontWeight.Bold) },
                 navigationIcon = {
                     IconButton(onClick = onClose) {
-                        Icon(Icons.Default.Check, contentDescription = "Готово", tint = Color(0xFF2E7D32))
+                        Icon(Icons.Default.ArrowBack, contentDescription = "Назад")
                     }
                 },
                 actions = {
-                    TextButton(onClick = {
-                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://adeopro.ru"))
-                        context.startActivity(intent)
-                    }) {
-                        Text("В Chrome", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Button(
+                        onClick = {
+                            webViewRef?.evaluateJavascript(
+                                """
+                                (function() {
+                                    var info = 'URL: ' + window.location.href + '\n\n';
+                                    var rows = document.querySelectorAll('tr, .product-item, .goods-item, .catalog-item, li, a');
+                                    var lines = [];
+                                    for (var i = 0; i < rows.length; i++) {
+                                        var t = (rows[i].innerText || '').replace(/\s+/g, ' ').trim();
+                                        if (t.length > 5 && t.length < 140 && /[A-Z0-9]{4,}/.test(t)) {
+                                            var cls = rows[i].className || rows[i].tagName;
+                                            lines.push('[' + cls + '] ' + t);
+                                        }
+                                        if (lines.length >= 45) break;
+                                    }
+                                    return info + lines.join('\n');
+                                })();
+                                """.trimIndent()
+                            ) { result ->
+                                val unescaped = result
+                                    ?.removePrefix("\"")
+                                    ?.removeSuffix("\"")
+                                    ?.replace("\\n", "\n")
+                                    ?.replace("\\\"", "\"")
+                                    ?: "Пусто"
+                                clipboard.setText(AnnotatedString(unescaped))
+                                debugDump = unescaped
+                                Toast.makeText(context, "Структура страницы скопирована!", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32)),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(end = 6.dp)
+                    ) {
+                        Text("Снять структуру ТО", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             )
@@ -356,37 +390,15 @@ fun AdeoCatalogView(
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
             Text(
-                "Скопируйте артикул на странице и нажмите кнопку нужного пункта:",
+                "1) Войдите в аккаунт adeopro.ru  2) Пробейте любой VIN и откройте список ТО  3) Нажмите «Снять структуру ТО»",
                 fontSize = 11.sp,
                 color = Color(0xFF1565C0),
-                modifier = Modifier.fillMaxWidth().background(Color(0xFFE3F2FD)).padding(horizontal = 10.dp, vertical = 4.dp)
+                modifier = Modifier.fillMaxWidth().background(Color(0xFFE3F2FD)).padding(horizontal = 10.dp, vertical = 6.dp)
             )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .background(Color(0xFFF0F4F8))
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                shortButtons.forEachIndexed { index, label ->
-                    Button(
-                        onClick = {
-                            val clip = clipboard.getText()?.text?.trim() ?: ""
-                            if (clip.isNotEmpty() && clip != vin) {
-                                onAssignToItem(index, clip)
-                            }
-                        },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                        modifier = Modifier.height(30.dp)
-                    ) {
-                        Text(label, fontSize = 11.sp)
-                    }
-                }
-            }
             AndroidView(
                 factory = { ctx ->
                     WebView(ctx).apply {
+                        webViewRef = this
                         val cookieManager = CookieManager.getInstance()
                         cookieManager.setAcceptCookie(true)
                         cookieManager.setAcceptThirdPartyCookies(this, true)
@@ -395,10 +407,8 @@ fun AdeoCatalogView(
                         settings.domStorageEnabled = true
                         settings.databaseEnabled = true
                         settings.javaScriptCanOpenWindowsAutomatically = true
-                        settings.useWideViewPort = true
-                        settings.loadWithOverviewMode = true
+                        settings.setSupportMultipleWindows(false)
                         settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                        settings.userAgentString = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
 
                         webChromeClient = WebChromeClient()
                         webViewClient = object : WebViewClient() {
@@ -431,6 +441,21 @@ fun AdeoCatalogView(
                     }
                 },
                 modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        debugDump?.let { dump ->
+            AlertDialog(
+                onDismissRequest = { debugDump = null },
+                title = { Text("Скопировано в буфер обмена", fontSize = 15.sp) },
+                text = {
+                    Column(modifier = Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState())) {
+                        Text(dump, fontSize = 11.sp)
+                    }
+                },
+                confirmButton = {
+                    Button(onClick = { debugDump = null }) { Text("Закрыть") }
+                }
             )
         }
     }
