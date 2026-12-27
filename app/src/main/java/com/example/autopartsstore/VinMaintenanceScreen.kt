@@ -1,7 +1,5 @@
 package com.example.autopartsstore
 
-import android.annotation.SuppressLint
-import android.graphics.Bitmap
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
@@ -29,7 +27,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.room.*
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -86,16 +83,15 @@ fun VinMaintenanceDialog(
 
     var isAutoParsing by remember { mutableStateOf(false) }
     var parseStatusText by remember { mutableStateOf("") }
-    var showLoginBrowser by remember { mutableStateOf(false) }
+    var showCaptchaBrowser by remember { mutableStateOf(false) }
 
-    // Автозапуск фонового парсера, если машина новая (артикулы ещё пустые)
     LaunchedEffect(vin) {
         val existing = vinDao.getVin(vin)
         if (existing == null) {
             vinDao.saveVin(VinRecord(vin = vin))
             isAutoParsing = true
-            parseStatusText = "Ищу авто и запчасти ТО на adeopro.ru..."
-        } else if (existing.oilFilter.isEmpty() && existing.airFilter.isEmpty() && existing.frontPads.isEmpty()) {
+            parseStatusText = "Расшифровываю VIN и ищу запчасти ТО..."
+        } else if (existing.oilFilter.isEmpty() && existing.airFilter.isEmpty() && existing.carNote.isEmpty()) {
             isAutoParsing = true
             parseStatusText = "Подбираю запчасти ТО по VIN..."
         }
@@ -111,6 +107,8 @@ fun VinMaintenanceDialog(
         Triple(6, "7. Колодки задние", record.rearPads)
     )
 
+    val categoryKeywords = listOf("маслян", "воздушн", "салон", "топливн", "свечи", "передние", "задние")
+
     fun updateItemCode(index: Int, newCode: String) {
         val clean = newCode.trim()
         val updated = when (index) {
@@ -125,164 +123,121 @@ fun VinMaintenanceDialog(
         }
         scope.launch { vinDao.saveVin(updated) }
     }
-
-    if (showLoginBrowser) {
-        AdeoLoginDialog(onClose = {
-            showLoginBrowser = false
-            isAutoParsing = true
-            parseStatusText = "Повторный поиск на adeopro.ru..."
-        })
-        return
-    }
     if (isAutoParsing) {
         Box(modifier = Modifier.size(1.dp)) {
             AndroidView(factory = { ctx ->
                 WebView(ctx).apply {
-                    val cm = CookieManager.getInstance()
-                    cm.setAcceptCookie(true)
-                    cm.setAcceptThirdPartyCookies(this, true)
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
-                    settings.databaseEnabled = true
                     settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                    var sourceIndex = 0
+                    val sources = listOf(
+                        "https://parts66.ru",
+                        "https://exist.ru"
+                    )
 
-                    var step = 0
                     webViewClient = object : WebViewClient() {
                         override fun onPageFinished(view: WebView?, url: String?) {
                             super.onPageFinished(view, url)
-                            cm.flush()
-                            val currentUrl = url ?: ""
-
-                            if (step == 0 && currentUrl.contains("adeopro.ru")) {
-                                step = 1
-                                view?.evaluateJavascript(
+                            view?.postDelayed({
+                                view.evaluateJavascript(
                                     """
                                     (function() {
-                                        var inputs = document.querySelectorAll('input[type="text"], input[type="search"]');
-                                        for (var i = 0; i < inputs.length; i++) {
-                                            var ph = (inputs[i].placeholder || '').toUpperCase();
-                                            if (ph.indexOf('VIN') !== -1 || ph.indexOf('АРТИКУЛ') !== -1 || ph.indexOf('НОМЕР') !== -1) {
-                                                inputs[i].value = '$vin';
-                                                inputs[i].dispatchEvent(new Event('input', { bubbles: true }));
-                                                var form = inputs[i].closest('form');
-                                                if (form) { form.submit(); return 'SUBMITTED'; }
-                                                var btn = document.querySelector('button[type="submit"], .search-btn, .btn-search');
-                                                if (btn) { btn.click(); return 'CLICKED'; }
+                                        var txt = document.body.innerText || '';
+                                        var res = { car: '', oil: '', air: '', cabin: '', fuel: '', spark: '', front: '', rear: '' };
+                                        var lines = txt.split('\n');
+                                        for (var i = 0; i < lines.length; i++) {
+                                            var line = lines[i].trim();
+                                            if (!res.car && /(HYUNDAI|KIA|TOYOTA|VOLKSWAGEN|SKODA|RENAULT|LADA|NISSAN|MAZDA|FORD|CHEVROLET|MITSUBISHI|HONDA|OPEL|BMW|MERCEDES|AUDI)\s+[A-ZА-Я0-9\-]+/i.test(line) && line.length < 60) {
+                                                res.car = line;
+                                            }
+                                            var m = line.match(/\b([A-Z0-9]{5,14})\b/);
+                                            if (m && /[0-9]/.test(m[1]) && m[1] !== '$vin') {
+                                                var code = m[1];
+                                                var low = line.toLowerCase();
+                                                if (!res.oil && low.indexOf('маслян') !== -1 && low.indexOf('фильтр') !== -1) res.oil = code;
+                                                if (!res.air && low.indexOf('воздушн') !== -1 && low.indexOf('фильтр') !== -1) res.air = code;
+                                                if (!res.cabin && low.indexOf('салон') !== -1 && low.indexOf('фильтр') !== -1) res.cabin = code;
+                                                if (!res.fuel && low.indexOf('топливн') !== -1 && low.indexOf('фильтр') !== -1) res.fuel = code;
+                                                if (!res.spark && low.indexOf('свеч') !== -1) res.spark = code;
+                                                if (!res.front && low.indexOf('колодк') !== -1 && low.indexOf('перед') !== -1) res.front = code;
+                                                if (!res.rear && low.indexOf('колодк') !== -1 && low.indexOf('зад') !== -1) res.rear = code;
                                             }
                                         }
-                                        return 'NO_INPUT';
+                                        return JSON.stringify(res);
                                     })();
                                     """.trimIndent()
-                                ) { res ->
-                                    if (res?.contains("NO_INPUT") == true) {
-                                        parseStatusText = "Требуется вход в adeopro.ru"
-                                        isAutoParsing = false
-                                    }
-                                }
-                            } else if (step >= 1) {
-                                view?.postDelayed({
-                                    view.evaluateJavascript(
-                                        """
-                                        (function() {
-                                            var bodyText = document.body.innerText || '';
-                                            var carMatch = bodyText.match(/Автомобиль\s+([^\n\r]+)/i);
-                                            var carName = carMatch ? carMatch[1].trim() : '';
+                                ) { raw ->
+                                    try {
+                                        val clean = raw?.removePrefix("\"")?.removeSuffix("\"")
+                                            ?.replace("\\\"", "\"")?.replace("\\\\", "\\") ?: "{}"
+                                        val obj = JSONObject(clean)
+                                        val car = obj.optString("car", "")
 
-                                            var result = { car: carName, oil: '', air: '', cabin: '', fuel: '', spark: '', front: '', rear: '', links: {} };
-                                            var allLinks = document.querySelectorAll('a');
-                                            for (var i = 0; i < allLinks.length; i++) {
-                                                var txt = (allLinks[i].innerText || '').trim().toLowerCase();
-                                                var href = allLinks[i].href || '';
-                                                if (txt.indexOf('фильтр масляный') !== -1) result.links.oil = href;
-                                                if (txt.indexOf('фильтр воздушный') !== -1) result.links.air = href;
-                                                if (txt.indexOf('фильтр салонный') !== -1) result.links.cabin = href;
-                                                if (txt.indexOf('фильтр топливный') !== -1) result.links.fuel = href;
-                                                if (txt.indexOf('свечи зажигания') !== -1) result.links.spark = href;
-                                                if (txt.indexOf('колодки тормозные') !== -1) result.links.pads = href;
-                                            }
-                                            var rows = document.querySelectorAll('tr, .unit-item, .detail-item, td');
-                                            for (var j = 0; j < rows.length; j++) {
-                                                var rowTxt = (rows[j].innerText || '').replace(/\s+/g, ' ').trim();
-                                                var oemMatch = rowTxt.match(/\b([A-Z0-9]{5,14})\b/);
-                                                if (oemMatch) {
-                                                    var code = oemMatch[1];
-                                                    if (!/[0-9]/.test(code) || code === '$vin') continue;
-                                                    var low = rowTxt.toLowerCase();
-                                                    if (!result.oil && low.indexOf('маслян') !== -1 && low.indexOf('фильтр') !== -1) result.oil = code;
-                                                    if (!result.air && low.indexOf('воздушн') !== -1 && low.indexOf('фильтр') !== -1) result.air = code;
-                                                    if (!result.cabin && low.indexOf('салон') !== -1 && low.indexOf('фильтр') !== -1) result.cabin = code;
-                                                    if (!result.fuel && low.indexOf('топливн') !== -1 && low.indexOf('фильтр') !== -1) result.fuel = code;
-                                                    if (!result.spark && low.indexOf('свеч') !== -1) result.spark = code;
-                                                    if (!result.front && low.indexOf('колодк') !== -1 && low.indexOf('перед') !== -1) result.front = code;
-                                                    if (!result.rear && low.indexOf('колодк') !== -1 && low.indexOf('зад') !== -1) result.rear = code;
-                                                    if (!result.front && low.indexOf('колодк') !== -1) result.front = code;
-                                                }
-                                            }
-                                            return JSON.stringify(result);
-                                        })();
-                                        """.trimIndent()
-                                    ) { jsonRaw ->
-                                        try {
-                                            val cleanJson = jsonRaw
-                                                ?.removePrefix("\"")
-                                                ?.removeSuffix("\"")
-                                                ?.replace("\\\"", "\"")
-                                                ?.replace("\\\\", "\\")
-                                                ?: "{}"
-                                            val obj = JSONObject(cleanJson)
-                                            val car = obj.optString("car", "")
-                                            val links = obj.optJSONObject("links")
+                                        scope.launch {
+                                            val cur = vinDao.getVin(vin) ?: VinRecord(vin = vin)
+                                            vinDao.saveVin(cur.copy(
+                                                carNote = if (car.isNotEmpty() && cur.carNote.isEmpty()) car else cur.carNote,
+                                                oilFilter = obj.optString("oil").ifEmpty { cur.oilFilter },
+                                                airFilter = obj.optString("air").ifEmpty { cur.airFilter },
+                                                cabinFilter = obj.optString("cabin").ifEmpty { cur.cabinFilter },
+                                                fuelFilter = obj.optString("fuel").ifEmpty { cur.fuelFilter },
+                                                sparkPlugs = obj.optString("spark").ifEmpty { cur.sparkPlugs },
+                                                frontPads = obj.optString("front").ifEmpty { cur.frontPads },
+                                                rearPads = obj.optString("rear").ifEmpty { cur.rearPads },
+                                                updatedAt = System.currentTimeMillis()
+                                            ))
+                                        }
 
-                                            scope.launch {
-                                                val cur = vinDao.getVin(vin) ?: VinRecord(vin = vin)
-                                                val updated = cur.copy(
-                                                    carNote = if (car.isNotEmpty() && cur.carNote.isEmpty()) car else cur.carNote,
-                                                    oilFilter = obj.optString("oil").ifEmpty { cur.oilFilter },
-                                                    airFilter = obj.optString("air").ifEmpty { cur.airFilter },
-                                                    cabinFilter = obj.optString("cabin").ifEmpty { cur.cabinFilter },
-                                                    fuelFilter = obj.optString("fuel").ifEmpty { cur.fuelFilter },
-                                                    sparkPlugs = obj.optString("spark").ifEmpty { cur.sparkPlugs },
-                                                    frontPads = obj.optString("front").ifEmpty { cur.frontPads },
-                                                    rearPads = obj.optString("rear").ifEmpty { cur.rearPads },
-                                                    updatedAt = System.currentTimeMillis()
-                                                )
-                                                vinDao.saveVin(updated)
-                                            }
-
-                                            val linkKeys = listOf("oil", "air", "cabin", "fuel", "spark", "pads")
-                                            if (links != null && step <= linkKeys.size) {
-                                                val nextUrl = links.optString(linkKeys[step - 1], "")
-                                                step++
-                                                if (nextUrl.startsWith("http")) {
-                                                    parseStatusText = "Читаю раздел ТО (${step - 1}/6)..."
-                                                    view.loadUrl(nextUrl)
-                                                    return@evaluateJavascript
-                                                }
-                                            }
-
-                                            if (step <= 7 && obj.optString("oil").isEmpty() && obj.optString("air").isEmpty()) {
-                                                step = 8
-                                                parseStatusText = "Проверяю резервный каталог..."
-                                                view.loadUrl("https://parts66.ru")
-                                            } else {
-                                                isAutoParsing = false
-                                                parseStatusText = ""
-                                            }
-                                        } catch (_: Exception) {
+                                        val foundAny = obj.optString("oil").isNotEmpty() || obj.optString("air").isNotEmpty()
+                                        if (!foundAny && sourceIndex + 1 < sources.size) {
+                                            sourceIndex++
+                                            parseStatusText = "Проверяю резервный источник..."
+                                            view.loadUrl(sources[sourceIndex])
+                                        } else {
                                             isAutoParsing = false
                                             parseStatusText = ""
                                         }
+                                    } catch (_: Exception) {
+                                        isAutoParsing = false
+                                        parseStatusText = ""
                                     }
-                                }, 1800)
-                            }
+                                }
+                            }, 2000)
                         }
                     }
-                    loadUrl("https://adeopro.ru")
+                    loadUrl(sources[0])
                 }
             })
         }
     }
-        Surface(modifier = Modifier.fillMaxSize()) {
+    if (showCaptchaBrowser) {
+        CaptchaCatalogDialog(
+            vin = vin,
+            onParsedFromPage = { parsedObj ->
+                scope.launch {
+                    val cur = vinDao.getVin(vin) ?: VinRecord(vin = vin)
+                    vinDao.saveVin(cur.copy(
+                        carNote = parsedObj.optString("car").ifEmpty { cur.carNote },
+                        oilFilter = parsedObj.optString("oil").ifEmpty { cur.oilFilter },
+                        airFilter = parsedObj.optString("air").ifEmpty { cur.airFilter },
+                        cabinFilter = parsedObj.optString("cabin").ifEmpty { cur.cabinFilter },
+                        fuelFilter = parsedObj.optString("fuel").ifEmpty { cur.fuelFilter },
+                        sparkPlugs = parsedObj.optString("spark").ifEmpty { cur.sparkPlugs },
+                        frontPads = parsedObj.optString("front").ifEmpty { cur.frontPads },
+                        rearPads = parsedObj.optString("rear").ifEmpty { cur.rearPads },
+                        updatedAt = System.currentTimeMillis()
+                    ))
+                }
+                showCaptchaBrowser = false
+                Toast.makeText(context, "Данные со страницы загружены!", Toast.LENGTH_SHORT).show()
+            },
+            onClose = { showCaptchaBrowser = false }
+        )
+        return
+    }
+
+    Surface(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -290,10 +245,7 @@ fun VinMaintenanceDialog(
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
-            ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 OutlinedButton(
                     onClick = onDismiss,
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
@@ -309,9 +261,9 @@ fun VinMaintenanceDialog(
                 OutlinedButton(
                     onClick = {
                         isAutoParsing = true
-                        parseStatusText = "Обновляю данные по VIN..."
+                        parseStatusText = "Повторный поиск по VIN..."
                     },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                     modifier = Modifier.height(34.dp)
                 ) {
                     Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -320,14 +272,14 @@ fun VinMaintenanceDialog(
                 Spacer(Modifier.width(6.dp))
 
                 Button(
-                    onClick = { showLoginBrowser = true },
+                    onClick = { showCaptchaBrowser = true },
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1976D2)),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                     modifier = Modifier.height(34.dp)
                 ) {
-                    Icon(Icons.Default.VpnKey, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Icon(Icons.Default.Public, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Вход в Adeo", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text("Каталог / Капча", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
             }
 
@@ -347,22 +299,47 @@ fun VinMaintenanceDialog(
                 }
             }
 
-            OutlinedTextField(
-                value = carNoteInput,
-                onValueChange = {
-                    carNoteInput = it
-                    scope.launch { vinDao.saveVin(record.copy(carNote = it)) }
-                },
-                placeholder = { Text("Авто / Госномер / Примечание...", fontSize = 13.sp) },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = carNoteInput,
+                    onValueChange = {
+                        carNoteInput = it
+                        scope.launch { vinDao.saveVin(record.copy(carNote = it)) }
+                    },
+                    placeholder = { Text("Модель авто (например: SOLARIS) или госномер...", fontSize = 12.sp) },
+                    modifier = Modifier.weight(1f),
+                    singleLine = true
+                )
+                Spacer(Modifier.width(6.dp))
+                IconButton(
+                    onClick = {
+                        scope.launch {
+                            vinDao.saveVin(record.copy(carNote = carNoteInput, updatedAt = System.currentTimeMillis()))
+                            Toast.makeText(context, "Карточка VIN сохранена в базу!", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                ) {
+                    Icon(Icons.Default.Save, contentDescription = "Сохранить всё", tint = Color(0xFF2E7D32))
+                }
+            }
+
+            val carKeyword = remember(carNoteInput) {
+                carNoteInput.trim().uppercase()
+                    .split(" ", "-", "/")
+                    .firstOrNull { it.length >= 3 && it !in listOf("HYUNDAI", "KIA", "TOYOTA", "LADA", "RENAULT", "NISSAN", "FORD", "SKODA", "VOLKSWAGEN") }
+                    ?: carNoteInput.trim().uppercase().split(" ").firstOrNull().orEmpty()
+            }
 
             itemsList.forEach { (idx, title, savedCode) ->
                 val cleanCode = remember(savedCode) { normalizeCode(savedCode) }
-                val analogs by remember(cleanCode) {
-                    if (cleanCode.length >= 3) partDao.findAnalogsSorted(cleanCode)
-                    else kotlinx.coroutines.flow.flowOf(emptyList())
+                val catKey = categoryKeywords[idx]
+
+                val analogs by remember(cleanCode, carKeyword) {
+                    when {
+                        cleanCode.length >= 3 -> partDao.findAnalogsSorted(cleanCode)
+                        carKeyword.length >= 3 -> partDao.findByCarAndCategory(catKey, carKeyword)
+                        else -> kotlinx.coroutines.flow.flowOf(emptyList())
+                    }
                 }.collectAsState(initial = emptyList())
 
                 val inStockCount = analogs.count { it.qty > 0 }
@@ -384,7 +361,7 @@ fun VinMaintenanceDialog(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    if (savedCode.isEmpty()) {
+                                    if (savedCode.isEmpty() && analogs.isEmpty()) {
                                         editingItemIndex = idx
                                         manualArticleInput = ""
                                     } else {
@@ -395,13 +372,17 @@ fun VinMaintenanceDialog(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(title, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                                 Text(
-                                    text = if (savedCode.isNotEmpty()) "OEM/Артикул: $savedCode" else "Не найдено (нажмите для ввода)",
+                                    text = when {
+                                        savedCode.isNotEmpty() -> "Артикул: $savedCode"
+                                        analogs.isNotEmpty() -> "Подобрано по авто ($carKeyword)"
+                                        else -> "Нажмите для ввода артикула"
+                                    },
                                     fontSize = 12.sp,
-                                    color = if (savedCode.isNotEmpty()) Color(0xFF1565C0) else Color.Gray
+                                    color = if (savedCode.isNotEmpty() || analogs.isNotEmpty()) Color(0xFF1565C0) else Color.Gray
                                 )
                             }
 
-                            if (savedCode.isNotEmpty()) {
+                            if (savedCode.isNotEmpty() || analogs.isNotEmpty()) {
                                 Text(
                                     text = if (inStockCount > 0) "Есть: $inStockCount" else "0 шт.",
                                     fontWeight = FontWeight.Bold,
@@ -446,12 +427,12 @@ fun VinMaintenanceDialog(
                                                 )
                                                 .padding(horizontal = 8.dp, vertical = 4.dp)
                                         ) {
-                                            Text(
-                                                text = part.article,
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 12.sp,
-                                                modifier = Modifier.weight(1f)
-                                            )
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(part.article, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                                if (part.cars.isNotEmpty() && savedCode.isEmpty()) {
+                                                    Text(part.cars, fontSize = 10.sp, color = Color.Gray, maxLines = 1)
+                                                }
+                                            }
                                             if (part.shelf.isNotEmpty()) {
                                                 Text(
                                                     text = "[${part.shelf}]",
@@ -517,8 +498,14 @@ fun VinMaintenanceDialog(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AdeoLoginDialog(onClose: () -> Unit) {
+fun CaptchaCatalogDialog(
+    vin: String,
+    onParsedFromPage: (JSONObject) -> Unit,
+    onClose: () -> Unit
+) {
     BackHandler(onBack = onClose)
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
     Surface(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
             Row(
@@ -526,34 +513,67 @@ fun AdeoLoginDialog(onClose: () -> Unit) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(Color(0xFFE3F2FD))
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
             ) {
-                Text("Войдите в adeopro.ru и нажмите «Готово»", fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Default.ArrowBack, contentDescription = "Назад")
+                }
+                Text("Пройдите капчу и нажмите ->", fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 Button(
-                    onClick = onClose,
+                    onClick = {
+                        webViewRef?.evaluateJavascript(
+                            """
+                            (function() {
+                                var txt = document.body.innerText || '';
+                                var res = { car: '', oil: '', air: '', cabin: '', fuel: '', spark: '', front: '', rear: '' };
+                                var lines = txt.split('\n');
+                                for (var i = 0; i < lines.length; i++) {
+                                    var line = lines[i].trim();
+                                    var m = line.match(/\b([A-Z0-9]{5,14})\b/);
+                                    if (m && /[0-9]/.test(m[1]) && m[1] !== '$vin') {
+                                        var code = m[1];
+                                        var low = line.toLowerCase();
+                                        if (!res.oil && low.indexOf('маслян') !== -1 && low.indexOf('фильтр') !== -1) res.oil = code;
+                                        if (!res.air && low.indexOf('воздушн') !== -1 && low.indexOf('фильтр') !== -1) res.air = code;
+                                        if (!res.cabin && low.indexOf('салон') !== -1 && low.indexOf('фильтр') !== -1) res.cabin = code;
+                                        if (!res.fuel && low.indexOf('топливн') !== -1 && low.indexOf('фильтр') !== -1) res.fuel = code;
+                                        if (!res.spark && low.indexOf('свеч') !== -1) res.spark = code;
+                                        if (!res.front && low.indexOf('колодк') !== -1 && low.indexOf('перед') !== -1) res.front = code;
+                                        if (!res.rear && low.indexOf('колодк') !== -1 && low.indexOf('зад') !== -1) res.rear = code;
+                                    }
+                                }
+                                return JSON.stringify(res);
+                            })();
+                            """.trimIndent()
+                        ) { raw ->
+                            try {
+                                val clean = raw?.removePrefix("\"")?.removeSuffix("\"")
+                                    ?.replace("\\\"", "\"")?.replace("\\\\", "\\") ?: "{}"
+                                onParsedFromPage(JSONObject(clean))
+                            } catch (_: Exception) {
+                                onClose()
+                            }
+                        }
+                    },
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32)),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                     modifier = Modifier.height(34.dp)
                 ) {
-                    Text("Готово", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text("Забрать ТО", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
             }
             AndroidView(
                 factory = { ctx ->
                     WebView(ctx).apply {
+                        webViewRef = this
                         val cm = CookieManager.getInstance()
                         cm.setAcceptCookie(true)
                         cm.setAcceptThirdPartyCookies(this, true)
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
-                        settings.databaseEnabled = true
                         webChromeClient = WebChromeClient()
-                        webViewClient = object : WebViewClient() {
-                            override fun onPageFinished(view: WebView?, url: String?) {
-                                cm.flush()
-                            }
-                        }
-                        loadUrl("https://adeopro.ru")
+                        webViewClient = WebViewClient()
+                        loadUrl("https://parts66.ru")
                     }
                 },
                 modifier = Modifier.fillMaxSize()
