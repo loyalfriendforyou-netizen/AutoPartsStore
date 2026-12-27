@@ -1,5 +1,7 @@
 package com.example.autopartsstore
 
+import android.content.Intent
+import android.net.Uri
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
@@ -21,12 +23,15 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.room.*
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -71,6 +76,7 @@ fun VinMaintenanceDialog(
 ) {
     BackHandler(onBack = onDismiss)
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
 
     val savedRecord by vinDao.observeVin(vin).collectAsState(initial = null)
@@ -83,17 +89,27 @@ fun VinMaintenanceDialog(
 
     var isAutoParsing by remember { mutableStateOf(false) }
     var parseStatusText by remember { mutableStateOf("") }
-    var showCaptchaBrowser by remember { mutableStateOf(false) }
+    var parserAttempt by remember { mutableStateOf(0) }
 
     LaunchedEffect(vin) {
         val existing = vinDao.getVin(vin)
         if (existing == null) {
             vinDao.saveVin(VinRecord(vin = vin))
             isAutoParsing = true
-            parseStatusText = "AutoOstrov: определяю авто по VIN..."
-        } else if (existing.oilFilter.isEmpty() && existing.airFilter.isEmpty() && existing.carNote.isEmpty()) {
+            parseStatusText = "AutoOstrov: определяю авто и список ТО..."
+        } else if (existing.oilFilter.isEmpty() && existing.airFilter.isEmpty() && existing.frontPads.isEmpty()) {
             isAutoParsing = true
-            parseStatusText = "AutoOstrov: подбираю запчасти ТО..."
+            parseStatusText = "AutoOstrov: ищу запчасти ТО..."
+        }
+    }
+
+    LaunchedEffect(isAutoParsing, parserAttempt) {
+        if (isAutoParsing) {
+            delay(35000)
+            if (isAutoParsing) {
+                isAutoParsing = false
+                parseStatusText = ""
+            }
         }
     }
 
@@ -124,220 +140,250 @@ fun VinMaintenanceDialog(
         scope.launch { vinDao.saveVin(updated) }
     }
     if (isAutoParsing) {
-        Box(modifier = Modifier.size(1.dp)) {
-            AndroidView(factory = { ctx ->
-                WebView(ctx).apply {
-                    val cm = CookieManager.getInstance()
-                    cm.setAcceptCookie(true)
-                    cm.setAcceptThirdPartyCookies(this, true)
-                    settings.javaScriptEnabled = true
-                    settings.domStorageEnabled = true
-                    settings.databaseEnabled = true
-                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+        key(parserAttempt) {
+            Box(modifier = Modifier.size(1.dp)) {
+                AndroidView(factory = { ctx ->
+                    WebView(ctx).apply {
+                        val cm = CookieManager.getInstance()
+                        cm.setAcceptCookie(true)
+                        cm.setAcceptThirdPartyCookies(this, true)
 
-                    var stage = 0
-                    val targetCategories = listOf(
-                        "oil" to listOf("маслян"),
-                        "air" to listOf("воздушн"),
-                        "cabin" to listOf("салон"),
-                        "fuel" to listOf("топливн"),
-                        "spark" to listOf("свеч"),
-                        "front" to listOf("передн", "колодк"),
-                        "rear" to listOf("задн", "колодк")
-                    )
-                    var catIndex = 0
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.databaseEnabled = true
+                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                        settings.userAgentString = "Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
-                    fun runParserLoop(webView: WebView) {
-                        webView.postDelayed({
-                            webView.evaluateJavascript(
-                                """
-                                (function() {
-                                    var txt = document.body.innerText || '';
-                                    var hasCap = /капча|captcha|я не робот|robot|подтвердите, что вы/i.test(txt);
-                                    var lines = txt.split('\n').map(function(s){ return s.trim(); }).filter(Boolean);
-                                    var carModel = '';
-                                    for (var i = 0; i < lines.length; i++) {
-                                        if (/^[A-Z0-9\-\s]{2,25}\s*\[[A-Z0-9]+\]/.test(lines[i])) {
-                                            carModel = lines[i];
-                                            break;
-                                        }
-                                    }
+                        val tasks = listOf(
+                            Triple("oil", "Фильтры", "маслян"),
+                            Triple("air", "Фильтры", "воздушн"),
+                            Triple("cabin", "Фильтры", "салон"),
+                            Triple("fuel", "Фильтры", "топливн"),
+                            Triple("spark", "Свеча зажигания", ""),
+                            Triple("front", "Колодки тормозные", "передн"),
+                            Triple("rear", "Колодки тормозные", "задн")
+                        )
+                        var taskIdx = 0
+                        var subStep = 0
+                        var toRootUrl = ""
 
-                                    var foundOem = '';
-                                    for (var j = 0; j < lines.length; j++) {
-                                        var low = lines[j].toLowerCase();
-                                        if (low.indexOf('болт') !== -1 || low.indexOf('гайк') !== -1 || low.indexOf('шайб') !== -1 || low.indexOf('кронштейн') !== -1 || low.indexOf('корпус') !== -1) {
-                                            continue;
-                                        }
-                                        if (low.indexOf('фильтр') !== -1 || low.indexOf('элемент') !== -1 || low.indexOf('свеча') !== -1 || low.indexOf('колодк') !== -1) {
-                                            for (var k = j; k <= Math.min(j + 3, lines.length - 1); k++) {
-                                                var m = lines[k].match(/\b([A-Z0-9]{4,6}[\-\s]?[A-Z0-9]{4,8})\b/);
-                                                if (m && /[0-9]/.test(m[1]) && m[1].replace(/[\-\s]/g,'') !== '$vin') {
-                                                    foundOem = m[1];
-                                                    break;
-                                                }
-                                            }
-                                            if (foundOem) break;
-                                        }
-                                    }
-                                    return JSON.stringify({ captcha: hasCap, url: window.location.href, car: carModel, oem: foundOem });
-                                })();
-                                """.trimIndent()
-                            ) { raw ->
-                                try {
-                                    val clean = raw?.removePrefix("\"")?.removeSuffix("\"")
-                                        ?.replace("\\\"", "\"")?.replace("\\\\", "\\") ?: "{}"
-                                    val obj = JSONObject(clean)
-                                    val car = obj.optString("car", "")
-                                    val oem = obj.optString("oem", "")
-                                    val curUrl = obj.optString("url", "")
+                        fun stepLoop(webView: WebView) {
+                            webView.postDelayed({
+                                webView.evaluateJavascript(
+                                    """
+                                    (function() {
+                                        var txt = document.body.innerText || '';
+                                        var hasCap = /я не робот|подтвердите, что вы не робот|smartcaptcha|recaptcha/i.test(txt);
+                                        if (hasCap) return JSON.stringify({ state: 'CAPTCHA' });
 
-                                    if (obj.optBoolean("captcha", false)) {
-                                        isAutoParsing = false
-                                        parseStatusText = ""
-                                        showCaptchaBrowser = true
-                                        return@evaluateJavascript
-                                    }
-
-                                    if (car.isNotEmpty()) {
-                                        scope.launch {
-                                            val cur = vinDao.getVin(vin) ?: VinRecord(vin = vin)
-                                            if (cur.carNote.isEmpty()) {
-                                                vinDao.saveVin(cur.copy(carNote = car))
-                                            }
-                                        }
-                                    }
-
-                                    if (stage == 1 && curUrl.contains("/pc/")) {
-                                        stage = 2
-                                    }
-                                    if (stage >= 2) {
-                                        if (oem.isNotEmpty() && catIndex > 0 && catIndex <= targetCategories.size) {
-                                            val key = targetCategories[catIndex - 1].first
-                                            scope.launch {
-                                                val cur = vinDao.getVin(vin) ?: VinRecord(vin = vin)
-                                                val upd = when (key) {
-                                                    "oil" -> cur.copy(oilFilter = oem)
-                                                    "air" -> cur.copy(airFilter = oem)
-                                                    "cabin" -> cur.copy(cabinFilter = oem)
-                                                    "fuel" -> cur.copy(fuelFilter = oem)
-                                                    "spark" -> cur.copy(sparkPlugs = oem)
-                                                    "front" -> cur.copy(frontPads = oem)
-                                                    "rear" -> cur.copy(rearPads = oem)
-                                                    else -> cur
-                                                }
-                                                vinDao.saveVin(upd.copy(updatedAt = System.currentTimeMillis()))
+                                        var lines = txt.split('\n').map(function(s){ return s.trim(); }).filter(Boolean);
+                                        var carModel = '';
+                                        for (var i = 0; i < lines.length; i++) {
+                                            if (/^[A-Z0-9\-\s]{2,25}\s*\[[A-Z0-9]+\]/.test(lines[i])) {
+                                                carModel = lines[i];
+                                                break;
                                             }
                                         }
 
-                                        if (catIndex < targetCategories.size) {
-                                            val words = targetCategories[catIndex].second
-                                            val w1 = words[0]
-                                            val w2 = words.getOrElse(1) { "" }
-                                            catIndex++
-                                            parseStatusText = "AutoOstrov: ищу раздел $catIndex из 7..."
+                                        var btns = document.querySelectorAll('button, a, div');
+                                        for (var b = 0; b < btns.length; b++) {
+                                            if ((btns[b].innerText || '').trim() === 'Выбрать') {
+                                                btns[b].click();
+                                                return JSON.stringify({ state: 'CLICKED_SELECT', car: carModel });
+                                            }
+                                        }
 
-                                            webView.evaluateJavascript(
-                                                """
-                                                (function() {
-                                                    var els = document.querySelectorAll('a, div, span, li');
-                                                    for (var i = 0; i < els.length; i++) {
-                                                        var t = (els[i].innerText || '').trim().toLowerCase();
-                                                        if (t.length > 3 && t.length < 45 && t.indexOf('$w1') !== -1 && ('$w2' === '' || t.indexOf('$w2') !== -1)) {
-                                                            els[i].click();
-                                                            return 'CLICKED';
-                                                        }
+                                        for (var d = 0; d < btns.length; d++) {
+                                            if ((btns[d].innerText || '').trim() === 'Детали ТО') {
+                                                btns[d].click();
+                                                return JSON.stringify({ state: 'CLICKED_TO', car: carModel, url: window.location.href });
+                                            }
+                                        }
+
+                                        var foundOem = '';
+                                        for (var j = 0; j < lines.length; j++) {
+                                            var low = lines[j].toLowerCase();
+                                            if (low.indexOf('болт') !== -1 || low.indexOf('гайк') !== -1 || low.indexOf('шайб') !== -1 || low.indexOf('кронштейн') !== -1 || low.indexOf('корпус') !== -1 || low.indexOf('датчик') !== -1 || low.indexOf('пробка') !== -1) {
+                                                continue;
+                                            }
+                                            if (low.indexOf('фильтр') !== -1 || low.indexOf('элемент') !== -1 || low.indexOf('свеча') !== -1 || low.indexOf('колодк') !== -1) {
+                                                for (var k = j; k <= Math.min(j + 4, lines.length - 1); k++) {
+                                                    var m = lines[k].match(/\b([A-Z0-9]{4,6}[\-\s]?[A-Z0-9]{4,8})\b/);
+                                                    if (m && /[0-9]/.test(m[1]) && m[1].replace(/[\-\s]/g,'') !== '$vin') {
+                                                        foundOem = m[1];
+                                                        break;
                                                     }
-                                                    return 'NOT_FOUND';
-                                                })();
-                                                """.trimIndent()
-                                            ) {
-                                                runParserLoop(webView)
+                                                }
+                                                if (foundOem) break;
                                             }
-                                            return@evaluateJavascript
-                                        } else {
+                                        }
+
+                                        return JSON.stringify({ state: 'READY', car: carModel, oem: foundOem, url: window.location.href });
+                                    })();
+                                    """.trimIndent()
+                                ) { raw ->
+                                    try {
+                                        val clean = raw?.removePrefix("\"")?.removeSuffix("\"")
+                                            ?.replace("\\\"", "\"")?.replace("\\\\", "\\") ?: "{}"
+                                        val obj = JSONObject(clean)
+                                        val state = obj.optString("state", "")
+                                        val car = obj.optString("car", "")
+
+                                        if (state == "CAPTCHA") {
                                             isAutoParsing = false
                                             parseStatusText = ""
+                                            Toast.makeText(context, "Запрос капчи — нажмите кнопку AutoOstrov сверху", Toast.LENGTH_LONG).show()
                                             return@evaluateJavascript
                                         }
-                                    }
 
-                                    if (stage < 4) {
-                                        stage++
-                                        runParserLoop(webView)
-                                    } else {
+                                        if (car.isNotEmpty()) {
+                                            scope.launch {
+                                                val cur = vinDao.getVin(vin) ?: VinRecord(vin = vin)
+                                                if (cur.carNote.isEmpty()) vinDao.saveVin(cur.copy(carNote = car))
+                                            }
+                                        }
+
+                                        if (state == "CLICKED_SELECT") {
+                                            parseStatusText = "AutoOstrov: открываю каталог авто..."
+                                            stepLoop(webView)
+                                            return@evaluateJavascript
+                                        }
+
+                                        if (state == "CLICKED_TO") {
+                                            parseStatusText = "AutoOstrov: зашёл в Детали ТО..."
+                                            subStep = 1
+                                            stepLoop(webView)
+                                            return@evaluateJavascript
+                                        }
+                                        if (state == "READY") {
+                                            if (toRootUrl.isEmpty() && obj.optString("url").contains("/pc/")) {
+                                                toRootUrl = obj.optString("url")
+                                            }
+
+                                            if (subStep == 3 && taskIdx < tasks.size) {
+                                                val oem = obj.optString("oem", "")
+                                                val key = tasks[taskIdx].first
+                                                if (oem.isNotEmpty()) {
+                                                    scope.launch {
+                                                        val cur = vinDao.getVin(vin) ?: VinRecord(vin = vin)
+                                                        val upd = when (key) {
+                                                            "oil" -> cur.copy(oilFilter = oem)
+                                                            "air" -> cur.copy(airFilter = oem)
+                                                            "cabin" -> cur.copy(cabinFilter = oem)
+                                                            "fuel" -> cur.copy(fuelFilter = oem)
+                                                            "spark" -> cur.copy(sparkPlugs = oem)
+                                                            "front" -> cur.copy(frontPads = oem)
+                                                            "rear" -> cur.copy(rearPads = oem)
+                                                            else -> cur
+                                                        }
+                                                        vinDao.saveVin(upd.copy(updatedAt = System.currentTimeMillis()))
+                                                    }
+                                                }
+                                                taskIdx++
+                                                subStep = 1
+                                                if (taskIdx < tasks.size && toRootUrl.isNotEmpty()) {
+                                                    webView.loadUrl(toRootUrl)
+                                                    stepLoop(webView)
+                                                    return@evaluateJavascript
+                                                }
+                                            }
+
+                                            if (taskIdx >= tasks.size) {
+                                                isAutoParsing = false
+                                                parseStatusText = ""
+                                                return@evaluateJavascript
+                                            }
+
+                                            val (_, groupName, subWord) = tasks[taskIdx]
+                                            parseStatusText = "AutoOstrov: ищу ${taskIdx + 1}/7 ($groupName)..."
+
+                                            if (subStep == 1) {
+                                                subStep = if (subWord.isEmpty()) 3 else 2
+                                                webView.evaluateJavascript(
+                                                    """
+                                                    (function() {
+                                                        var els = document.querySelectorAll('div, a, span, p');
+                                                        for (var i = 0; i < els.length; i++) {
+                                                            var t = (els[i].innerText || '').trim();
+                                                            if (t.indexOf('$groupName') === 0 && t.length < 40) {
+                                                                els[i].click();
+                                                                return 'OK';
+                                                            }
+                                                        }
+                                                        return 'MISS';
+                                                    })();
+                                                    """.trimIndent()
+                                                ) { stepLoop(webView) }
+                                                return@evaluateJavascript
+                                            } else if (subStep == 2) {
+                                                subStep = 3
+                                                webView.evaluateJavascript(
+                                                    """
+                                                    (function() {
+                                                        var els = document.querySelectorAll('div, a, span, p, li');
+                                                        for (var i = 0; i < els.length; i++) {
+                                                            var t = (els[i].innerText || '').trim().toLowerCase();
+                                                            if (t.indexOf('$subWord') !== -1 && t.length < 55) {
+                                                                els[i].click();
+                                                                return 'OK';
+                                                            }
+                                                        }
+                                                        return 'MISS';
+                                                    })();
+                                                    """.trimIndent()
+                                                ) { stepLoop(webView) }
+                                                return@evaluateJavascript
+                                            }
+                                        }
+
+                                        stepLoop(webView)
+                                    } catch (_: Exception) {
                                         isAutoParsing = false
                                         parseStatusText = ""
                                     }
-                                } catch (_: Exception) {
-                                    isAutoParsing = false
-                                    parseStatusText = ""
+                                }
+                            }, 1600)
+                        }
+
+                        webChromeClient = WebChromeClient()
+                        var started = false
+                        webViewClient = object : WebViewClient() {
+                            override fun onPageFinished(view: WebView?, url: String?) {
+                                super.onPageFinished(view, url)
+                                cm.flush()
+                                if (!started) {
+                                    started = true
+                                    view?.postDelayed({
+                                        view.evaluateJavascript(
+                                            """
+                                            (function() {
+                                                Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+                                                var tabs = document.querySelectorAll('div, button, span, a');
+                                                for (var t = 0; t < tabs.length; t++) {
+                                                    if ((tabs[t].innerText || '').trim() === 'По VIN коду') { tabs[t].click(); break; }
+                                                }
+                                                var inp = document.querySelector('input[placeholder*="VIN"], input[type="text"]');
+                                                if (inp) {
+                                                    inp.value = '$vin';
+                                                    inp.dispatchEvent(new Event('input', { bubbles: true }));
+                                                    var btn = inp.parentElement ? inp.parentElement.querySelector('button, svg') : null;
+                                                    if (btn) btn.click();
+                                                }
+                                            })();
+                                            """.trimIndent()
+                                        ) {
+                                            stepLoop(view)
+                                        }
+                                    }, 1400)
                                 }
                             }
-                        }, 1800)
-                    }
-
-                    webViewClient = object : WebViewClient() {
-                        override fun onPageFinished(view: WebView?, url: String?) {
-                            super.onPageFinished(view, url)
-                            cm.flush()
-                            if (stage == 0) {
-                                stage = 1
-                                view?.postDelayed({
-                                    view.evaluateJavascript(
-                                        """
-                                        (function() {
-                                            var tabs = document.querySelectorAll('div, button, span, a');
-                                            for (var t = 0; t < tabs.length; t++) {
-                                                if ((tabs[t].innerText || '').trim() === 'По VIN коду') { tabs[t].click(); break; }
-                                            }
-                                            var inp = document.querySelector('input[placeholder*="VIN"], input[type="text"]');
-                                            if (inp) {
-                                                inp.value = '$vin';
-                                                inp.dispatchEvent(new Event('input', { bubbles: true }));
-                                                var btn = inp.parentElement ? inp.parentElement.querySelector('button, svg') : null;
-                                                if (btn) btn.click();
-                                            }
-                                        })();
-                                        """.trimIndent()
-                                    ) {
-                                        runParserLoop(view)
-                                    }
-                                }, 1500)
-                            }
                         }
+                        loadUrl("https://autoostrov.by")
                     }
-                    loadUrl("https://autoostrov.by")
-                }
-            })
+                })
+            }
         }
     }
-    if (showCaptchaBrowser) {
-        CaptchaCatalogDialog(
-            vin = vin,
-            onParsedFromPage = { parsedObj ->
-                scope.launch {
-                    val cur = vinDao.getVin(vin) ?: VinRecord(vin = vin)
-                    vinDao.saveVin(cur.copy(
-                        carNote = parsedObj.optString("car").ifEmpty { cur.carNote },
-                        oilFilter = parsedObj.optString("oil").ifEmpty { cur.oilFilter },
-                        airFilter = parsedObj.optString("air").ifEmpty { cur.airFilter },
-                        cabinFilter = parsedObj.optString("cabin").ifEmpty { cur.cabinFilter },
-                        fuelFilter = parsedObj.optString("fuel").ifEmpty { cur.fuelFilter },
-                        sparkPlugs = parsedObj.optString("spark").ifEmpty { cur.sparkPlugs },
-                        frontPads = parsedObj.optString("front").ifEmpty { cur.frontPads },
-                        rearPads = parsedObj.optString("rear").ifEmpty { cur.rearPads },
-                        updatedAt = System.currentTimeMillis()
-                    ))
-                }
-                showCaptchaBrowser = false
-                Toast.makeText(context, "Данные со страницы загружены!", Toast.LENGTH_SHORT).show()
-            },
-            onClose = { showCaptchaBrowser = false }
-        )
-        return
-    }
-
     Surface(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
@@ -361,8 +407,9 @@ fun VinMaintenanceDialog(
 
                 OutlinedButton(
                     onClick = {
+                        parserAttempt++
                         isAutoParsing = true
-                        parseStatusText = "Повторный поиск по VIN..."
+                        parseStatusText = "AutoOstrov: повторный поиск..."
                     },
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                     modifier = Modifier.height(34.dp)
@@ -373,14 +420,19 @@ fun VinMaintenanceDialog(
                 Spacer(Modifier.width(6.dp))
 
                 Button(
-                    onClick = { showCaptchaBrowser = true },
+                    onClick = {
+                        clipboard.setText(AnnotatedString(vin))
+                        Toast.makeText(context, "VIN скопирован! Вставьте в поиск на сайте", Toast.LENGTH_SHORT).show()
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://autoostrov.by"))
+                        context.startActivity(intent)
+                    },
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1976D2)),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                     modifier = Modifier.height(34.dp)
                 ) {
                     Icon(Icons.Default.Public, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Каталог / Капча", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text("AutoOstrov", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
             }
 
@@ -462,7 +514,12 @@ fun VinMaintenanceDialog(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    if (savedCode.isEmpty() && analogs.isEmpty()) {
+                                    val clip = clipboard.getText()?.text?.trim() ?: ""
+                                    if (savedCode.isEmpty() && analogs.isEmpty() && clip.length in 4..20 && clip != vin) {
+                                        updateItemCode(idx, clip)
+                                        expandedIndex = idx
+                                        Toast.makeText(context, "Вставлен артикул: $clip", Toast.LENGTH_SHORT).show()
+                                    } else if (savedCode.isEmpty() && analogs.isEmpty()) {
                                         editingItemIndex = idx
                                         manualArticleInput = ""
                                     } else {
@@ -592,116 +649,6 @@ fun VinMaintenanceDialog(
                 dismissButton = {
                     TextButton(onClick = { editingItemIndex = null }) { Text("Отмена") }
                 }
-            )
-        }
-    }
-}
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun CaptchaCatalogDialog(
-    vin: String,
-    onParsedFromPage: (JSONObject) -> Unit,
-    onClose: () -> Unit
-) {
-    BackHandler(onBack = onClose)
-    var webViewRef by remember { mutableStateOf<WebView?>(null) }
-
-    Surface(modifier = Modifier.fillMaxSize()) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color(0xFFE3F2FD))
-                    .padding(horizontal = 10.dp, vertical = 6.dp)
-            ) {
-                IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Default.ArrowBack, contentDescription = "Назад")
-                }
-                Text("Пройдите капчу / откройте ТО ->", fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                Button(
-                    onClick = {
-                        webViewRef?.evaluateJavascript(
-                            """
-                            (function() {
-                                var txt = document.body.innerText || '';
-                                var lines = txt.split('\n').map(function(s){ return s.trim(); }).filter(Boolean);
-                                var res = { car: '', oil: '', air: '', cabin: '', fuel: '', spark: '', front: '', rear: '' };
-                                for (var i = 0; i < lines.length; i++) {
-                                    if (!res.car && /^[A-Z0-9\-\s]{2,25}\s*\[[A-Z0-9]+\]/.test(lines[i])) {
-                                        res.car = lines[i];
-                                    }
-                                    var low = lines[i].toLowerCase();
-                                    if (low.indexOf('болт') !== -1 || low.indexOf('гайк') !== -1 || low.indexOf('шайб') !== -1) continue;
-                                    var m = lines[i].match(/\b([A-Z0-9]{4,6}[\-\s]?[A-Z0-9]{4,8})\b/);
-                                    if (m && /[0-9]/.test(m[1]) && m[1].replace(/[\-\s]/g,'') !== '$vin') {
-                                        var code = m[1];
-                                        if (!res.oil && low.indexOf('маслян') !== -1 && low.indexOf('фильтр') !== -1) res.oil = code;
-                                        if (!res.air && low.indexOf('воздушн') !== -1 && low.indexOf('фильтр') !== -1) res.air = code;
-                                        if (!res.cabin && low.indexOf('салон') !== -1 && low.indexOf('фильтр') !== -1) res.cabin = code;
-                                        if (!res.fuel && low.indexOf('топливн') !== -1 && low.indexOf('фильтр') !== -1) res.fuel = code;
-                                        if (!res.spark && low.indexOf('свеч') !== -1) res.spark = code;
-                                        if (!res.front && low.indexOf('колодк') !== -1 && low.indexOf('перед') !== -1) res.front = code;
-                                        if (!res.rear && low.indexOf('колодк') !== -1 && low.indexOf('зад') !== -1) res.rear = code;
-                                    }
-                                }
-                                return JSON.stringify(res);
-                            })();
-                            """.trimIndent()
-                        ) { raw ->
-                            try {
-                                val clean = raw?.removePrefix("\"")?.removeSuffix("\"")
-                                    ?.replace("\\\"", "\"")?.replace("\\\\", "\\") ?: "{}"
-                                onParsedFromPage(JSONObject(clean))
-                            } catch (_: Exception) {
-                                onClose()
-                            }
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32)),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    modifier = Modifier.height(34.dp)
-                ) {
-                    Text("Забрать ТО", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                }
-            }
-            AndroidView(
-                factory = { ctx ->
-                    WebView(ctx).apply {
-                        webViewRef = this
-                        val cm = CookieManager.getInstance()
-                        cm.setAcceptCookie(true)
-                        cm.setAcceptThirdPartyCookies(this, true)
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        webChromeClient = WebChromeClient()
-                        webViewClient = object : WebViewClient() {
-                            override fun onPageFinished(view: WebView?, url: String?) {
-                                super.onPageFinished(view, url)
-                                view?.postDelayed({
-                                    view.evaluateJavascript(
-                                        """
-                                        (function() {
-                                            var tabs = document.querySelectorAll('div, button, span, a');
-                                            for (var t = 0; t < tabs.length; t++) {
-                                                if ((tabs[t].innerText || '').trim() === 'По VIN коду') { tabs[t].click(); break; }
-                                            }
-                                            var inp = document.querySelector('input[placeholder*="VIN"], input[type="text"]');
-                                            if (inp && !inp.value) {
-                                                inp.value = '$vin';
-                                                inp.dispatchEvent(new Event('input', { bubbles: true }));
-                                            }
-                                        })();
-                                        """.trimIndent(),
-                                        null
-                                    )
-                                }, 1200)
-                            }
-                        }
-                        loadUrl("https://autoostrov.by")
-                    }
-                },
-                modifier = Modifier.fillMaxSize()
             )
         }
     }
