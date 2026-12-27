@@ -282,27 +282,54 @@ fun VinMaintenanceDialog(
             })
         }
     }
-    Surface(modifier = Modifier.fillMaxSize()) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            TopAppBar(
-                title = { Text("ТО по VIN: $vin", fontSize = 15.sp, fontWeight = FontWeight.Bold) },
-                navigationIcon = {
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Default.ArrowBack, contentDescription = "Назад")
-                    }
-                },
-                actions = {
-                    IconButton(onClick = {
+        Surface(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                OutlinedButton(
+                    onClick = onDismiss,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.height(34.dp)
+                ) {
+                    Icon(Icons.Default.ArrowBack, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Назад", fontSize = 12.sp)
+                }
+
+                Spacer(Modifier.weight(1f))
+
+                OutlinedButton(
+                    onClick = {
                         isAutoParsing = true
                         parseStatusText = "Обновляю данные по VIN..."
-                    }) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Повторить автоподбор")
-                    }
-                    TextButton(onClick = { showLoginBrowser = true }) {
-                        Text("Вход в Adeo", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    }
+                    },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.height(34.dp)
+                ) {
+                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                 }
-            )
+
+                Spacer(Modifier.width(6.dp))
+
+                Button(
+                    onClick = { showLoginBrowser = true },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1976D2)),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    modifier = Modifier.height(34.dp)
+                ) {
+                    Icon(Icons.Default.VpnKey, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Вход в Adeo", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+            }
 
             if (isAutoParsing) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
@@ -314,148 +341,140 @@ fun VinMaintenanceDialog(
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(Color(0xFFE3F2FD))
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                            .background(Color(0xFFE3F2FD), RoundedCornerShape(6.dp))
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
                     )
                 }
             }
 
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedTextField(
-                    value = carNoteInput,
-                    onValueChange = {
-                        carNoteInput = it
-                        scope.launch { vinDao.saveVin(record.copy(carNote = it)) }
-                    },
-                    placeholder = { Text("Авто / Госномер / Примечание...", fontSize = 13.sp) },
+            OutlinedTextField(
+                value = carNoteInput,
+                onValueChange = {
+                    carNoteInput = it
+                    scope.launch { vinDao.saveVin(record.copy(carNote = it)) }
+                },
+                placeholder = { Text("Авто / Госномер / Примечание...", fontSize = 13.sp) },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+
+            itemsList.forEach { (idx, title, savedCode) ->
+                val cleanCode = remember(savedCode) { normalizeCode(savedCode) }
+                val analogs by remember(cleanCode) {
+                    if (cleanCode.length >= 3) partDao.findAnalogsSorted(cleanCode)
+                    else kotlinx.coroutines.flow.flowOf(emptyList())
+                }.collectAsState(initial = emptyList())
+
+                val inStockCount = analogs.count { it.qty > 0 }
+                val isExpanded = expandedIndex == idx
+
+                Card(
                     modifier = Modifier.fillMaxWidth(),
-                    singleLine = true
-                )
-
-                itemsList.forEach { (idx, title, savedCode) ->
-                    val cleanCode = remember(savedCode) { normalizeCode(savedCode) }
-                    val analogs by remember(cleanCode) {
-                        if (cleanCode.length >= 3) partDao.findAnalogsSorted(cleanCode)
-                        else kotlinx.coroutines.flow.flowOf(emptyList())
-                    }.collectAsState(initial = emptyList())
-
-                    val inStockCount = analogs.count { it.qty > 0 }
-                    val isExpanded = expandedIndex == idx
-
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(
-                            containerColor = when {
-                                inStockCount > 0 -> Color(0xFFE8F5E9)
-                                savedCode.isNotEmpty() -> Color(0xFFFFF8E1)
-                                else -> Color(0xFFF5F5F5)
-                            }
-                        )
-                    ) {
-                        Column(modifier = Modifier.padding(10.dp)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        if (savedCode.isEmpty()) {
-                                            editingItemIndex = idx
-                                            manualArticleInput = ""
-                                        } else {
-                                            expandedIndex = if (isExpanded) null else idx
-                                        }
-                                    }
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(title, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                    Text(
-                                        text = if (savedCode.isNotEmpty()) "OEM/Артикул: $savedCode" else "Не найдено (нажмите для ввода)",
-                                        fontSize = 12.sp,
-                                        color = if (savedCode.isNotEmpty()) Color(0xFF1565C0) else Color.Gray
-                                    )
-                                }
-
-                                if (savedCode.isNotEmpty()) {
-                                    Text(
-                                        text = if (inStockCount > 0) "Есть: $inStockCount" else "0 шт.",
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 12.sp,
-                                        color = if (inStockCount > 0) Color(0xFF2E7D32) else Color(0xFFC62828),
-                                        modifier = Modifier.padding(end = 6.dp)
-                                    )
-                                }
-
-                                IconButton(
-                                    onClick = {
+                    colors = CardDefaults.cardColors(
+                        containerColor = when {
+                            inStockCount > 0 -> Color(0xFFE8F5E9)
+                            savedCode.isNotEmpty() -> Color(0xFFFFF8E1)
+                            else -> Color(0xFFF5F5F5)
+                        }
+                    )
+                ) {
+                    Column(modifier = Modifier.padding(10.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    if (savedCode.isEmpty()) {
                                         editingItemIndex = idx
-                                        manualArticleInput = savedCode
-                                    },
-                                    modifier = Modifier.size(28.dp)
-                                ) {
-                                    Icon(Icons.Default.Edit, contentDescription = "Изменить", modifier = Modifier.size(16.dp))
+                                        manualArticleInput = ""
+                                    } else {
+                                        expandedIndex = if (isExpanded) null else idx
+                                    }
                                 }
-
-                                Icon(
-                                    imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                    contentDescription = null
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(title, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                Text(
+                                    text = if (savedCode.isNotEmpty()) "OEM/Артикул: $savedCode" else "Не найдено (нажмите для ввода)",
+                                    fontSize = 12.sp,
+                                    color = if (savedCode.isNotEmpty()) Color(0xFF1565C0) else Color.Gray
                                 )
                             }
-                            AnimatedVisibility(visible = isExpanded) {
-                                Column(
-                                    modifier = Modifier.padding(top = 6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(3.dp)
-                                ) {
-                                    Divider()
-                                    if (analogs.isEmpty()) {
-                                        Text("В вашей базе совпадений не найдено", fontSize = 12.sp, color = Color.Gray)
-                                    } else {
-                                        analogs.forEach { part ->
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .background(
-                                                        if (part.qty > 0) Color.White else Color(0xFFEEEEEE),
-                                                        RoundedCornerShape(4.dp)
-                                                    )
-                                                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                                            ) {
-                                                Text(
-                                                    text = part.article,
-                                                    fontWeight = FontWeight.Bold,
-                                                    fontSize = 12.sp,
-                                                    modifier = Modifier.weight(1f)
+
+                            if (savedCode.isNotEmpty()) {
+                                Text(
+                                    text = if (inStockCount > 0) "Есть: $inStockCount" else "0 шт.",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp,
+                                    color = if (inStockCount > 0) Color(0xFF2E7D32) else Color(0xFFC62828),
+                                    modifier = Modifier.padding(end = 6.dp)
+                                )
+                            }
+
+                            IconButton(
+                                onClick = {
+                                    editingItemIndex = idx
+                                    manualArticleInput = savedCode
+                                },
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(Icons.Default.Edit, contentDescription = "Изменить", modifier = Modifier.size(16.dp))
+                            }
+
+                            Icon(
+                                imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = null
+                            )
+                        }
+                        AnimatedVisibility(visible = isExpanded) {
+                            Column(
+                                modifier = Modifier.padding(top = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Divider()
+                                if (analogs.isEmpty()) {
+                                    Text("В вашей базе совпадений не найдено", fontSize = 12.sp, color = Color.Gray)
+                                } else {
+                                    analogs.forEach { part ->
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .background(
+                                                    if (part.qty > 0) Color.White else Color(0xFFEEEEEE),
+                                                    RoundedCornerShape(4.dp)
                                                 )
-                                                if (part.shelf.isNotEmpty()) {
-                                                    Text(
-                                                        text = "[${part.shelf}]",
-                                                        fontSize = 11.sp,
-                                                        color = Color(0xFF1976D2),
-                                                        fontWeight = FontWeight.Bold,
-                                                        modifier = Modifier.padding(end = 6.dp)
-                                                    )
-                                                }
+                                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                        ) {
+                                            Text(
+                                                text = part.article,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 12.sp,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            if (part.shelf.isNotEmpty()) {
                                                 Text(
-                                                    text = "${part.qty} шт.",
+                                                    text = "[${part.shelf}]",
+                                                    fontSize = 11.sp,
+                                                    color = Color(0xFF1976D2),
                                                     fontWeight = FontWeight.Bold,
-                                                    fontSize = 12.sp,
-                                                    color = if (part.qty > 0) Color(0xFF2E7D32) else Color.Gray,
                                                     modifier = Modifier.padding(end = 6.dp)
                                                 )
-                                                if (part.qty > 0) {
-                                                    OutlinedButton(
-                                                        onClick = { scope.launch { partDao.updateQty(part.id, part.qty - 1) } },
-                                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                                                        modifier = Modifier.height(24.dp)
-                                                    ) {
-                                                        Text("-1", fontSize = 11.sp)
-                                                    }
+                                            }
+                                            Text(
+                                                text = "${part.qty} шт.",
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 12.sp,
+                                                color = if (part.qty > 0) Color(0xFF2E7D32) else Color.Gray,
+                                                modifier = Modifier.padding(end = 6.dp)
+                                            )
+                                            if (part.qty > 0) {
+                                                OutlinedButton(
+                                                    onClick = { scope.launch { partDao.updateQty(part.id, part.qty - 1) } },
+                                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                                    modifier = Modifier.height(24.dp)
+                                                ) {
+                                                    Text("-1", fontSize = 11.sp)
                                                 }
                                             }
                                         }
@@ -465,8 +484,8 @@ fun VinMaintenanceDialog(
                         }
                     }
                 }
-                Spacer(Modifier.height(24.dp))
             }
+            Spacer(Modifier.height(24.dp))
         }
 
         editingItemIndex?.let { idx ->
@@ -502,14 +521,23 @@ fun AdeoLoginDialog(onClose: () -> Unit) {
     BackHandler(onBack = onClose)
     Surface(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
-            TopAppBar(
-                title = { Text("Авторизация adeopro.ru", fontSize = 15.sp, fontWeight = FontWeight.Bold) },
-                navigationIcon = {
-                    IconButton(onClick = onClose) {
-                        Icon(Icons.Default.Check, contentDescription = "Готово", tint = Color(0xFF2E7D32))
-                    }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFFE3F2FD))
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+            ) {
+                Text("Войдите в adeopro.ru и нажмите «Готово»", fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Button(
+                    onClick = onClose,
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32)),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    modifier = Modifier.height(34.dp)
+                ) {
+                    Text("Готово", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
-            )
+            }
             AndroidView(
                 factory = { ctx ->
                     WebView(ctx).apply {
