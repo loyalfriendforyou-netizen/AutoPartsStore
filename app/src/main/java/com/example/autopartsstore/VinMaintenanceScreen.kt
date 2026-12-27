@@ -1,6 +1,11 @@
 package com.example.autopartsstore
 
+import android.content.Intent
+import android.graphics.Bitmap
+import android.net.Uri
 import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
@@ -165,7 +170,7 @@ fun VinMaintenanceDialog(
                     ) {
                         Icon(Icons.Default.Language, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("adeo.pro", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Text("adeopro.ru", fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     }
                 }
                 itemsList.forEach { (idx, title, savedCode) ->
@@ -324,19 +329,32 @@ fun AdeoCatalogView(
     onAssignToItem: (Int, String) -> Unit,
     onClose: () -> Unit
 ) {
+    val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val shortButtons = listOf("1.Масл", "2.Возд", "3.Салон", "4.Топл", "5.Свечи", "6.Пер.кол", "7.Зад.кол")
+    var isLoading by remember { mutableStateOf(true) }
 
     Surface(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
             TopAppBar(
-                title = { Text("adeo.pro | $vin", fontSize = 14.sp, fontWeight = FontWeight.Bold) },
+                title = { Text("adeopro.ru | $vin", fontSize = 14.sp, fontWeight = FontWeight.Bold) },
                 navigationIcon = {
                     IconButton(onClick = onClose) {
                         Icon(Icons.Default.Check, contentDescription = "Готово", tint = Color(0xFF2E7D32))
                     }
+                },
+                actions = {
+                    TextButton(onClick = {
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://adeopro.ru"))
+                        context.startActivity(intent)
+                    }) {
+                        Text("В Chrome", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
             )
+            if (isLoading) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
             Text(
                 "Скопируйте артикул на странице и нажмите кнопку нужного пункта:",
                 fontSize = 11.sp,
@@ -368,14 +386,28 @@ fun AdeoCatalogView(
             }
             AndroidView(
                 factory = { ctx ->
-                    CookieManager.getInstance().setAcceptCookie(true)
                     WebView(ctx).apply {
+                        val cookieManager = CookieManager.getInstance()
+                        cookieManager.setAcceptCookie(true)
+                        cookieManager.setAcceptThirdPartyCookies(this, true)
+
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
-                        settings.userAgentString = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+                        settings.databaseEnabled = true
+                        settings.javaScriptCanOpenWindowsAutomatically = true
+                        settings.useWideViewPort = true
+                        settings.loadWithOverviewMode = true
+                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                        settings.userAgentString = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+
+                        webChromeClient = WebChromeClient()
                         webViewClient = object : WebViewClient() {
+                            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                isLoading = true
+                            }
                             override fun onPageFinished(view: WebView?, url: String?) {
-                                super.onPageFinished(view, url)
+                                isLoading = false
+                                cookieManager.flush()
                                 view?.evaluateJavascript(
                                     """
                                     (function() {
@@ -395,7 +427,7 @@ fun AdeoCatalogView(
                                 )
                             }
                         }
-                        loadUrl("https://adeo.pro")
+                        loadUrl("https://adeopro.ru")
                     }
                 },
                 modifier = Modifier.fillMaxSize()
